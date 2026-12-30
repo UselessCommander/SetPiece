@@ -172,7 +172,7 @@ fn a_hundred_random_edits_can_be_undone() {
         while done < 100 {
             let (name, _) = &files[random(&mut seed) % files.len()];
             let (kind, pick, colour) = (random(&mut seed) % 3, random(&mut seed), random(&mut seed) % 0xffffff);
-            let step = project.edit(name, |source| {
+            let step = project.edit("Ret", name, |source| {
                 let page = html::read(source);
                 match kind {
                     0 => {
@@ -186,7 +186,7 @@ fn a_hundred_random_edits_can_be_undone() {
                     _ => patch::inline(source, pick % page.tags.len(), "background-color", &format!("#{colour:06x}"), false),
                 }
             });
-            done += usize::from(step.is_ok_and(|s| s.patch.old != s.patch.new));
+            done += usize::from(step.is_ok_and(|s| s.old != s.new));
         }
         let read = |n: &str| std::fs::read_to_string(folder.path().join(n)).unwrap();
         let edited: Vec<String> = files.iter().map(|(n, _)| read(n)).collect();
@@ -226,7 +226,7 @@ fn a_file_changed_elsewhere_is_not_overwritten() {
     let mut project = Project::open(folder.path()).unwrap();
     project.text("a.html").unwrap();
     std::fs::write(&file, "<p>b</p>").unwrap();
-    assert!(project.edit("a.html", |s| patch::text(s, Some(0), 0, "a", "c")).is_err());
+    assert!(project.edit("Ret", "a.html", |s| patch::text(s, Some(0), 0, "a", "c")).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "<p>b</p>");
 }
 
@@ -236,4 +236,100 @@ fn chat_answers_are_unpacked() {
     assert_eq!(paste::unfence("Her:\r\n```\r\n<p>x"), "<p>x");
     assert!(paste::is_component("import React from 'react'") && !paste::is_html("bare tekst"));
     assert_eq!(line_of("a\nb\nc", 4), 3);
+}
+
+#[test]
+fn any_property_goes_where_it_belongs() {
+    let run = |css: &str, property: &str, value: &str| patch::rule(css, true, 0, property, value).unwrap().apply(css).unwrap();
+    assert_eq!(run(".a{padding:1px 2px 3px 4px}", "padding-left", "9px"), ".a{padding:1px 2px 3px 9px}");
+    assert_eq!(run(".a{padding:1px calc(1px + 2px)}", "padding-left", "9px"), ".a{padding:1px calc(1px + 2px); padding-left: 9px}");
+    assert_eq!(run(".a {\n  margin: 1px !important;\n  color: red;\n}", "margin-top", "0"), ".a {\n  margin: 1px !important;\n  margin-top: 0 !important;\n  color: red;\n}");
+    assert_eq!(run(".a {\r\n  color: red;\r\n}", "width", "50%"), ".a {\r\n  color: red;\r\n  width: 50%;\r\n}");
+    assert_eq!(run(".a{}", "width", "50%"), ".a{ width: 50%; }");
+    let html = "<p style=\"padding:1px\">x";
+    assert_eq!(patch::inline(html, 0, "padding-top", "2px", false).unwrap().apply(html).unwrap(), "<p style=\"padding:1px; padding-top: 2px\">x");
+    // Enhver egenskab i alle testfilerne kan sættes i enhver regel og tages tilbage.
+    for (name, text) in all() {
+        for i in 0..patch::rules_in(&text, false).len() {
+            for property in ["width", "padding-left", "font-size", "border-radius"] {
+                let p = patch::rule(&text, false, i, property, "7px").unwrap_or_else(|e| panic!("{name} {i} {property}: {e}"));
+                let next = p.apply(&text).unwrap();
+                assert_eq!(patch::deciding(&patch::rules_in(&next, false)[i].decls, property).unwrap().value.of(&next).contains("7px"), true);
+                assert_eq!(p.reversed().apply(&next).unwrap(), text);
+            }
+        }
+    }
+}
+
+#[test]
+fn typing_keeps_the_line_endings() {
+    use kode::editor;
+    for (name, text) in all() {
+        let base = editor::shown(&text);
+        assert_eq!(editor::typed(&text, &base, &base).unwrap().new, "", "{name}");
+        let wanted = base.replacen("</head>", "<!-- 🥐\nø --></head>", 1).replacen("<style>", "<style>\n/* å */", 1);
+        let next = editor::typed(&text, &base, &wanted).unwrap().apply(&text).unwrap();
+        assert_eq!(editor::shown(&next), wanted);
+        assert_eq!(next.contains("\r\n"), text.contains("\r\n"));
+        assert_eq!(next.replace("\r\n", "").contains('\n'), !text.contains("\r\n"), "{name}");
+        for i in 0..html::read(&text).tags.len() {
+            assert_eq!(editor::tag_at(&text, editor::place_of(&text, i).unwrap().0), Some(i));
+        }
+    }
+    assert!(editor::typed("a", "b", "c").is_err());
+}
+
+#[test]
+fn everything_shares_one_history() {
+    use kode::{layout, project::{Change, Step}};
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("skaerme")).unwrap();
+    let mut project = Project::open(folder.path()).unwrap();
+    let html = "<title>Blåbær &amp; Brød</title><p>a";
+    let file = project.free_name(&paste::title(html).unwrap());
+    assert_eq!(file, "skaerme/blaabaer-broed.html");
+    let (mut now, _) = layout::read(&mut project);
+    now.skaerme.push(serde_json::from_str(&format!("{{\"fil\":\"{file}\",\"x\":1.6,\"y\":0,\"bredde\":390,\"hoejde\":844,\"nyt\":7}}")).unwrap());
+    let places = layout::save(&mut project, now.skaerme.clone()).unwrap();
+    project.run(Step::new("Ny skærm", vec![Change::Create { file: file.clone(), text: html.into() }, places])).unwrap();
+    assert_eq!(project.free_name("Blåbær & Brød"), "skaerme/blaabaer-broed-2.html");
+    project.edit("Ret", &file, |s| patch::text(s, Some(1), 0, "a", "b")).unwrap();
+    let saved = std::fs::read_to_string(folder.path().join("projekt.json")).unwrap();
+    assert!(saved.contains("\"x\": 2") && saved.contains("\"nyt\": 7"), "{saved}");
+    // Et andet program retter filen. Det bliver et trin i historikken.
+    std::fs::write(folder.path().join(&file), "<title>Blåbær &amp; Brød</title><p>bc").unwrap();
+    assert_eq!(project.poll().files.len(), 0, "venter, til filen er i ro");
+    assert_eq!(project.poll().files, [file.clone()]);
+    assert_eq!(project.poll().files.len(), 0);
+    for _ in 0..3 {
+        project.undo().unwrap().unwrap();
+    }
+    assert!(project.undo().unwrap().is_none() && project.screens().is_empty() && !folder.path().join("projekt.json").exists());
+    for _ in 0..3 {
+        project.redo().unwrap().unwrap();
+    }
+    assert!(std::fs::read_to_string(folder.path().join(&file)).unwrap().ends_with("<p>bc"));
+    // Kan én del ikke lade sig gøre, sker intet.
+    let half = Step::new("x", vec![Change::Create { file: "a.css".into(), text: "".into() }, Change::Create { file: file.clone(), text: "".into() }]);
+    assert!(project.run(half).is_err() && !folder.path().join("a.css").exists());
+    // En ødelagt projekt.json bliver ikke overskrevet.
+    std::fs::write(folder.path().join("projekt.json"), "{ i stykker").unwrap();
+    (project.poll(), project.poll());
+    assert!(layout::read(&mut project).1.is_some() && layout::save(&mut project, vec![]).is_err());
+}
+
+#[test]
+fn opening_changes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("skaerme")).unwrap();
+    for (name, text) in all() {
+        std::fs::write(folder.path().join(format!("skaerme/{name}.html")), text).unwrap();
+    }
+    let mut project = Project::open(folder.path()).unwrap();
+    assert_eq!(kode::layout::read(&mut project).0.skaerme.len(), all().len());
+    for (name, text) in all() {
+        assert_eq!(project.text(&format!("skaerme/{name}.html")).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(folder.path().join(format!("skaerme/{name}.html"))).unwrap(), text);
+    }
+    assert!(!folder.path().join("projekt.json").exists());
 }

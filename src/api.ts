@@ -1,22 +1,45 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number }
-export type Changed = { file: string; line: number; before: string; after: string; old: string; new: string }
-export type RuleInfo = { file: string; line: number; selector: string; value: string }
-export type Property = 'color' | 'background-color'
+export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number; kilde?: string; js?: boolean }
+export type Info = {
+  name: string; folder: string; trusted: boolean; screens: Placed[]; files: string[]
+  problem: string | null; undo: string | null; redo: string | null
+}
+export type Changed = { file: string; line: number; before: string; after: string; old: string; new: string; shift: [number, number] }
+export type After = { changes: Changed[]; info: Info }
+export type RuleInfo = { file: string; line: number; selector: string; value: string | null }
+export type Recent = { name: string; path: string }
+export type Start = { project: Info | null; recent: Recent[]; recovered: boolean; test: string | null }
+export type Spot = { x: number; y: number; bredde: number; hoejde: number }
 
 export const api = {
-  start: () => invoke<{ screens: Placed[]; folder: string; recovered: boolean; test: string | null }>('start'),
+  start: () => invoke<Start>('start'),
+  create: (name: string) => invoke<Info | null>('project_new', { name }),
+  open: (path: string | null) => invoke<Info | null>('project_open', { path }),
+  example: () => invoke<Info>('project_example'),
+  close: () => invoke<Recent[]>('project_close'),
+  trust: () => invoke<Info>('project_trust'),
+
   url: (file: string, js: boolean) => invoke<string>('screen_url', { file, js }),
   closed: (url: string) => invoke('screen_closed', { url }),
-  text: (file: string, after: number | null, ordinal: number, shown: string, wanted: string) => invoke<Changed>('edit_text', { file, after, ordinal, shown, wanted }),
+  add: (text: string | null, spot: Spot, name: string | null = null, kilde: string | null = null) => invoke<{ file: string; after: After }>('screen_add', { text, name, kilde, spot }),
+  remove: (files: string[]) => invoke<After>('screens_remove', { files }),
+  copy: (files: string[]) => invoke<{ files: string[]; after: After }>('screens_copy', { files }),
+  rename: (file: string, name: string) => invoke<{ file: string; after: After }>('screen_rename', { file, name }),
+  place: (screens: Placed[], label: string) => invoke<After>('screens_place', { screens, label }),
+
+  text: (file: string, after: number | null, ordinal: number, shown: string, wanted: string) => invoke<After>('edit_text', { file, after, ordinal, shown, wanted }),
   ruleInfo: (screen: string, mark: string, property: string) => invoke<RuleInfo>('rule_info', { screen, mark, property }),
-  rule: (screen: string, mark: string, property: string, value: string) => invoke<Changed>('edit_rule', { screen, mark, property, value }),
-  element: (file: string, id: number, property: string, value: string, important: boolean) => invoke<Changed>('edit_element', { file, id, property, value, important }),
-  step: (back: boolean) => invoke<Changed | null>('step', { back }),
-  line: (file: string, id: number) => invoke<[number, string]>('line_of_element', { file, id }),
-  paste: (text: string) => invoke<string>('paste_screen', { text }),
-  save: (screens: Placed[]) => invoke('save_layout', { screens }),
+  rule: (screen: string, mark: string, property: string, value: string) => invoke<After>('edit_rule', { screen, mark, property, value }),
+  element: (file: string, id: number, property: string, value: string, important: boolean) => invoke<After>('edit_element', { file, id, property, value, important }),
+  step: (back: boolean) => invoke<After | null>('step', { back }),
+
+  place_of: (file: string, id: number) => invoke<{ line: number; code: string; from: number; to: number }>('element', { file, id }),
+  tagAt: (file: string, place: number) => invoke<number | null>('tag_at', { file, place }),
+  code: (file: string) => invoke<{ text: string; draft: [string, string] | null }>('code', { file }),
+  draft: (file: string, base: string, text: string | null) => invoke('draft', { file, base, text }),
+  type: (file: string, base: string, text: string) => invoke<After>('type_code', { file, base, text }),
+
   sharpen: (factor: number) => invoke('sharpen', { factor }),
   pulse: () => invoke('pulse'),
   replaceWindow: () => invoke('replace_window'),

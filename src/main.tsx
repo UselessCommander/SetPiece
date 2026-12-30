@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { App } from './App'
-import { api } from './api'
+import { api, type Start } from './api'
 import './style.css'
+import { Welcome } from './Welcome'
+import { Workspace } from './Workspace'
 
 const root = createRoot(document.getElementById('root')!)
 
@@ -10,10 +12,17 @@ const beat = () => void api.pulse()
 beat()
 setInterval(beat, 700)
 
-api.start().then(async ({ screens, folder, recovered, test }) => {
-  if (test) {
+function Main({ start }: { start: Start }) {
+  const [project, setProject] = useState(start.project)
+  const [recent, setRecent] = useState(start.recent)
+  if (!project) return <Welcome recent={recent} onOpen={setProject} />
+  return <Workspace key={project.folder} first={project} recovered={start.recovered && project === start.project} onClose={() => void api.close().then((list) => { setRecent(list); setProject(null) })} />
+}
+
+api.start().then(async (start) => {
+  if (start.test) {
     const { runTests } = await import('./test')
-    return runTests(test, root, screens, folder, recovered)
+    return runTests(start.test, root, start.project!, start.recovered)
   }
-  root.render(<App first={screens} recovered={recovered} folder={folder} />)
+  root.render(<Main start={start} />)
 }, (e) => root.render(<p className="note">{String(e)}</p>))

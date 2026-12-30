@@ -1,20 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-//! Fase 0: en testapp, der skal vise, om det svære kan lade sig gøre.
+//! Forbinder brugerfladen med projektet. Alle ændringer går gennem `kode::project`, så de deler én historik.
 
 mod guard;
 mod protocol;
+mod settings;
 
-use kode::project::{Project, Step};
-use kode::{css, line_of, paste, patch};
+use kode::layout::{self, Placed};
+use kode::project::{Change, Project, Step};
+use kode::{css, editor, html, line_of, paste, patch};
 use serde::{Deserialize, Serialize};
+use settings::Settings;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 
 pub struct AppState {
     project: Mutex<Option<Project>>,
+    settings: Mutex<Settings>,
+    /// Kode, der er skrevet, men ikke kan bruges endnu: fil → (udgangspunkt, tekst).
+    drafts: Mutex<HashMap<String, (String, String)>>,
     views: Mutex<HashMap<String, protocol::View>>,
     pulse: AtomicU64,
     /// Vinduet er lige skiftet ud, fordi det frøs.
@@ -25,23 +33,7 @@ pub struct AppState {
 
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Placed {
-    fil: String,
-    x: f64,
-    y: f64,
-    bredde: f64,
-    hoejde: f64,
-}
-
-#[derive(Serialize)]
-struct Start {
-    screens: Vec<Placed>,
-    folder: String,
-    recovered: bool,
-    test: Option<String>,
-}
-
+const NONE: &str = "Intet projekt er åbent.";
 const TOKENS: &str = include_str!("../../testprojekt/tokens.css");
 const MOCKUPS: &[(&str, &str)] = &[
     ("booking", include_str!("../../testprojekt/skaerme/booking.html")),
@@ -52,11 +44,116 @@ const HOSTILE: &[(&str, &str)] = &[
     ("ond", include_str!("../../testprojekt/proever/ond.html")),
     ("loekke", include_str!("../../testprojekt/proever/loekke.html")),
 ];
-const SIZES: [(f64, f64); 3] = [(390.0, 844.0), (834.0, 1194.0), (1440.0, 900.0)];
+
+// ---------- Projektet, som brugerfladen ser det ----------
+
+#[derive(Clone, Serialize)]
+struct Info {
+    name: String,
+    folder: String,
+    /// Først når brugeren har sagt ja, må koden i et projekt udefra køre.
+    trusted: bool,
+    screens: Vec<Placed>,
+    /// CSS og JS, der kan rettes i kode-fanen.
+    files: Vec<String>,
+    problem: Option<String>,
+    undo: Option<String>,
+    redo: Option<String>,
+}
+
+/// Det, der blev ændret, vist som linjer før og efter.
+#[derive(Clone, Serialize)]
+struct Changed {
+    file: String,
+    line: usize,
+    before: String,
+    after: String,
+    /// Kun de tegn, der blev skiftet ud.
+    old: String,
+    new: String,
+    /// Elementer fra dette nummer flytter sig så meget.
+    shift: (usize, i64),
+}
+
+#[derive(Clone, Serialize)]
+struct After {
+    changes: Vec<Changed>,
+    info: Info,
+}
+
+fn info(state: &AppState, project: &mut Project) -> Info {
+    let (mut layout, problem) = layout::read(project);
+    if state.test.is_some() {
+        layout.skaerme.retain(|p| !HOSTILE.iter().any(|(name, _)| p.fil == format!("skaerme/{name}.html")));
+    }
+    let (undo, redo) = project.next();
+    let (undo, redo) = (undo.map(Into::into), redo.map(Into::into));
+    let folder = project.root().to_path_buf();
+    Info {
+        name: folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        trusted: state.settings.lock().unwrap().is_trusted(&folder),
+        folder: settings::readable(&folder),
+        screens: layout.skaerme,
+        files: project.code_files(),
+        problem,
+        undo,
+        redo,
+    }
+}
+
+fn short(text: &str) -> String {
+    text.chars().take(600).collect()
+}
+
+fn changed(project: &mut Project, change: &Change) -> Changed {
+    let empty = Changed { file: change.file().into(), line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0) };
+    let Change::Edit { file, patch } = change else { return empty };
+    let Ok(after) = project.text(file).map(str::to_string) else { return empty };
+    // Er filen rettet igen i samme trin, passer den ikke længere. Så vises kun filen.
+    let Some(before) = patch.reversed().apply(&after) else { return empty };
+    let lines = |text: &str, length: usize| {
+        let from = text[..patch.at].rfind('\n').map_or(0, |i| i + 1);
+        let end = patch.at + length;
+        short(text[from..text[end..].find('\n').map_or(text.len(), |i| end + i)].trim_end_matches('\r'))
+    };
+    let shift = if file.ends_with(".html") { editor::shift(&html::read(&before), &html::read(&after), patch) } else { (0, 0) };
+    Changed { line: line_of(&after, patch.at), before: lines(&before, patch.old.len()), after: lines(&after, patch.new.len()), old: short(&patch.old), new: short(&patch.new), shift, ..empty }
+}
+
+fn after(state: &AppState, project: &mut Project, changes: &[Change]) -> After {
+    let changes = changes.iter().map(|c| changed(project, c)).collect();
+    After { changes, info: info(state, project) }
+}
+
+fn with<T>(state: &AppState, work: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
+    work(state.project.lock().unwrap().as_mut().ok_or(NONE)?)
+}
+
+fn run(state: &AppState, label: &str, make: impl FnOnce(&mut Project) -> Result<Vec<Change>>) -> Result<After> {
+    with(state, |project| {
+        let changes = make(project)?;
+        project.run(Step::new(label, changes.clone()))?;
+        Ok(after(state, project, &changes))
+    })
+}
+
+fn edit(state: &AppState, label: &str, file: &str, make: impl FnOnce(&str) -> Result<patch::Patch>) -> Result<After> {
+    run(state, label, |project| Ok(vec![Change::Edit { file: file.into(), patch: make(project.text(file)?)? }]))
+}
+
+// ---------- Åbn og lav projekter ----------
+
+#[derive(Serialize)]
+struct Start {
+    project: Option<Info>,
+    recent: Vec<settings::Recent>,
+    recovered: bool,
+    test: Option<String>,
+}
 
 /// Et projekt med 20 skærme: de tre mockups i forskellige størrelser.
 fn create_example(root: &Path, test: bool) -> Result<()> {
-    let failed = |e: std::io::Error| format!("Testprojektet kunne ikke laves: {e}");
+    let failed = |e: std::io::Error| format!("Eksemplet kunne ikke laves: {e}");
     std::fs::create_dir_all(root.join("skaerme")).map_err(failed)?;
     std::fs::create_dir_all(root.join("filer")).map_err(failed)?;
     std::fs::write(root.join("tokens.css"), TOKENS).map_err(failed)?;
@@ -70,53 +167,131 @@ fn create_example(root: &Path, test: bool) -> Result<()> {
     Ok(())
 }
 
-fn place(project: &mut Project) -> Vec<Placed> {
-    let mut known: Vec<Placed> = project.bytes("projekt.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let files = project.screens();
-    known.retain(|p| files.contains(&p.fil));
-    for fil in files {
-        if known.iter().any(|p| p.fil == fil) || fil.ends_with("/ond.html") || fil.ends_with("/loekke.html") {
-            continue;
-        }
-        let i = known.len();
-        let (bredde, hoejde) = SIZES[(i / 3 + i) % 3];
-        known.push(Placed { fil, x: (i % 5) as f64 * 1560.0, y: (i / 5) as f64 * 1340.0, bredde, hoejde });
+fn open(app: &AppHandle, root: &Path, trust: bool) -> Result<Info> {
+    let state = app.state::<AppState>();
+    let mut next = Project::open(root)?;
+    // En tilfældig mappe, fx Dokumenter, skal ikke laves om til et projekt ved en fejl.
+    if !next.root().join("skaerme").is_dir() && !next.exists(layout::FILE) {
+        return Err("Mappen er ikke et projekt. Den skal have en mappe, der hedder \"skaerme\", med HTML-filer.".into());
     }
-    known
-}
-
-fn data_folder(app: &AppHandle, test: bool) -> Result<PathBuf> {
-    if test {
-        return Ok(std::env::temp_dir().join(format!("setpiece-proeve-{}", std::process::id())));
+    let mut current = state.project.lock().unwrap();
+    if let Some(old) = current.as_mut() {
+        save_drafts(&state, old);
     }
-    app.path().app_data_dir().map(|d| d.join("testprojekt")).map_err(|e| e.to_string())
+    state.views.lock().unwrap().clear();
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.opened(next.root(), trust);
+        settings.save();
+    }
+    let found = info(&state, &mut next);
+    *current = Some(next);
+    Ok(found)
 }
 
 #[tauri::command(async)]
 fn start(app: AppHandle, state: State<AppState>) -> Result<Start> {
-    let mut open = state.project.lock().unwrap();
-    if open.is_none() {
-        let root = data_folder(&app, state.test.is_some())?;
-        if !root.join("skaerme").exists() {
-            create_example(&root, state.test.is_some())?;
-        }
-        *open = Some(Project::open(&root)?);
+    if state.test.is_some() && state.project.lock().unwrap().is_none() {
+        let root = std::env::temp_dir().join(format!("setpiece-proeve-{}", std::process::id()));
+        create_example(&root, true)?;
+        open(&app, &root, true)?;
     }
-    let project = open.as_mut().unwrap();
-    let screens = place(project);
-    Ok(Start { screens, folder: project.root().to_string_lossy().into_owned(), recovered: state.recovered.swap(false, Ordering::Relaxed), test: state.test.clone() })
+    let last = state.settings.lock().unwrap().last();
+    if state.project.lock().unwrap().is_none() {
+        if let Some(last) = last {
+            // Er mappen flyttet eller slettet, vises listen i stedet.
+            let _ = open(&app, &last, false);
+        }
+    }
+    let project = state.project.lock().unwrap().as_mut().map(|p| info(&state, p));
+    let recent = state.settings.lock().unwrap().recent();
+    Ok(Start { project, recent, recovered: state.recovered.swap(false, Ordering::Relaxed), test: state.test.clone() })
 }
 
+/// `None`, når brugeren fortryder.
+#[tauri::command(async)]
+fn project_new(app: AppHandle, name: String) -> Result<Option<Info>> {
+    let name = name.trim().trim_end_matches('.').to_string();
+    if name.is_empty() || !kode::project::safe_path(&name) || name.contains(['/', '<', '>', '"', '|', '?', '*']) {
+        return Err("Navnet kan ikke bruges til en mappe.".into());
+    }
+    let Some(parent) = app.dialog().file().set_title(format!("Hvor skal \"{name}\" ligge?")).blocking_pick_folder() else { return Ok(None) };
+    let root = parent.into_path().map_err(|e| e.to_string())?.join(&name);
+    if root.exists() {
+        return Err(format!("Der findes allerede en mappe, der hedder {name}."));
+    }
+    create(&root)?;
+    open(&app, &root, true).map(Some)
+}
+
+fn create(root: &Path) -> Result<()> {
+    let failed = |e: std::io::Error| format!("Projektet kunne ikke laves: {e}");
+    for folder in ["skaerme", "komponenter", "filer"] {
+        std::fs::create_dir_all(root.join(folder)).map_err(failed)?;
+    }
+    std::fs::write(root.join("tokens.css"), "/* Fælles farver, fonte og afstande */\n:root {\n}\n").map_err(failed)?;
+    std::fs::write(root.join(layout::FILE), "{\n  \"version\": 1,\n  \"skaerme\": []\n}\n").map_err(failed)
+}
+
+/// Uden sti vælger brugeren selv en mappe.
+#[tauri::command(async)]
+fn project_open(app: AppHandle, path: Option<String>) -> Result<Option<Info>> {
+    let root = match path {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let Some(found) = app.dialog().file().set_title("Åbn en projektmappe").blocking_pick_folder() else { return Ok(None) };
+            found.into_path().map_err(|e| e.to_string())?
+        }
+    };
+    open(&app, &root, false).map(Some)
+}
+
+#[tauri::command(async)]
+fn project_example(app: AppHandle) -> Result<Info> {
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("testprojekt");
+    if !root.join("skaerme").exists() {
+        create_example(&root, false)?;
+    }
+    open(&app, &root, true)
+}
+
+#[tauri::command(async)]
+fn project_close(state: State<AppState>) -> Vec<settings::Recent> {
+    if let Some(mut old) = state.project.lock().unwrap().take() {
+        save_drafts(&state, &mut old);
+    }
+    state.views.lock().unwrap().clear();
+    let mut settings = state.settings.lock().unwrap();
+    settings.closed();
+    settings.save();
+    settings.recent()
+}
+
+/// Brugeren har sagt ja til, at projektets kode må køre.
+#[tauri::command(async)]
+fn project_trust(state: State<AppState>) -> Result<Info> {
+    with(&state, |project| {
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.opened(project.root(), true);
+            settings.save();
+        }
+        Ok(info(&state, project))
+    })
+}
+
+// ---------- Skærme ----------
+
 /// Adressen på en skærm. En ny hver gang, så browseren altid henter den nyeste udgave.
-#[tauri::command]
-fn screen_url(state: State<AppState>, file: String, js: bool) -> String {
+#[tauri::command(async)]
+fn screen_url(state: State<AppState>, file: String, js: bool) -> Result<String> {
+    let trusted = with(&state, |p| Ok(state.settings.lock().unwrap().is_trusted(p.root())))?;
     let key = protocol::secret();
-    let mut views = state.views.lock().unwrap();
     let base = if cfg!(windows) { "http://skaerm.localhost" } else { "skaerm://localhost" };
     let path = percent_encoding::utf8_percent_encode(&file, percent_encoding::CONTROLS).to_string().replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
     let url = format!("{base}/{key}/{path}");
-    views.insert(key, protocol::View { file, js });
-    url
+    state.views.lock().unwrap().insert(key, protocol::View { file, js: js && trusted });
+    Ok(url)
 }
 
 #[tauri::command]
@@ -126,46 +301,136 @@ fn screen_closed(state: State<AppState>, url: String) {
     }
 }
 
-/// Det, der blev ændret, vist som linjer før og efter.
+const BLANK: &str = "<!doctype html>\n<html lang=\"da\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Ny skærm</title>\n  <link rel=\"stylesheet\" href=\"../tokens.css\">\n  <style>\n    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; }\n  </style>\n</head>\n<body>\n  <h1>Ny skærm</h1>\n</body>\n</html>\n";
+
+#[derive(Deserialize)]
+struct Spot {
+    x: i64,
+    y: i64,
+    bredde: i64,
+    hoejde: i64,
+}
+
 #[derive(Serialize)]
-struct Changed {
+struct Added {
     file: String,
-    line: usize,
-    before: String,
-    after: String,
-    /// Kun de tegn, der blev skiftet ud.
-    old: String,
-    new: String,
+    after: After,
 }
 
-fn changed(project: &mut Project, step: &Step) -> Result<Changed> {
-    let after = project.text(&step.file)?.to_string();
-    let before = step.patch.reversed().apply(&after).ok_or("Filen har ændret sig.")?;
-    let lines = |text: &str, length: usize| {
-        let from = text[..step.patch.at].rfind('\n').map_or(0, |i| i + 1);
-        let end = step.patch.at + length;
-        text[from..text[end..].find('\n').map_or(text.len(), |i| end + i)].trim_end_matches('\r').to_string()
+/// En ny skærm: tom, eller med kode fra udklipsholderen eller en fil.
+#[tauri::command(async)]
+fn screen_add(state: State<AppState>, text: Option<String>, name: Option<String>, kilde: Option<String>, spot: Spot) -> Result<Added> {
+    let html = match &text {
+        None => BLANK,
+        Some(text) => {
+            let html = paste::unfence(text);
+            if paste::is_component(html) {
+                return Err("react".into());
+            }
+            if !paste::is_html(html) {
+                return Err("Der er ingen HTML i det, du har indsat.".into());
+            }
+            html
+        }
     };
-    Ok(Changed {
-        line: line_of(&after, step.patch.at),
-        before: lines(&before, step.patch.old.len()),
-        after: lines(&after, step.patch.new.len()),
-        file: step.file.clone(),
-        old: step.patch.old.clone(),
-        new: step.patch.new.clone(),
-    })
-}
-
-fn edit(state: &AppState, file: &str, make: impl FnOnce(&str) -> Result<patch::Patch>) -> Result<Changed> {
-    let mut open = state.project.lock().unwrap();
-    let project = open.as_mut().ok_or("Intet projekt er åbent.")?;
-    let step = project.edit(file, make)?;
-    changed(project, &step)
+    let mut file = String::new();
+    let after = run(&state, "Ny skærm", |project| {
+        file = project.free_name(&name.or_else(|| paste::title(html)).unwrap_or_else(|| "skærm".into()));
+        let mut screens = layout::read(project).0.skaerme;
+        screens.push(Placed { fil: file.clone(), x: spot.x, y: spot.y, bredde: spot.bredde, hoejde: spot.hoejde, kilde, js: None, andet: Default::default() });
+        Ok(vec![Change::Create { file: file.clone(), text: html.into() }, layout::save(project, screens)?])
+    })?;
+    Ok(Added { file, after })
 }
 
 #[tauri::command(async)]
-fn edit_text(state: State<AppState>, file: String, after: Option<usize>, ordinal: usize, shown: String, wanted: String) -> Result<Changed> {
-    edit(&state, &file, |source| patch::text(source, after, ordinal, &shown, &wanted))
+fn screens_remove(state: State<AppState>, files: Vec<String>) -> Result<After> {
+    run(&state, "Slet skærm", |project| {
+        let mut screens = layout::read(project).0.skaerme;
+        screens.retain(|p| !files.contains(&p.fil));
+        let mut changes = Vec::new();
+        for file in only_screens(project, &files)? {
+            changes.push(Change::Remove { text: project.text(&file)?.into(), file });
+        }
+        changes.push(layout::save(project, screens)?);
+        Ok(changes)
+    })
+}
+
+fn only_screens(project: &Project, files: &[String]) -> Result<Vec<String>> {
+    let known = project.screens();
+    if files.iter().all(|f| known.contains(f)) { Ok(files.to_vec()) } else { Err("Skærmen findes ikke længere.".into()) }
+}
+
+#[derive(Serialize)]
+struct Copied {
+    files: Vec<String>,
+    after: After,
+}
+
+#[tauri::command(async)]
+fn screens_copy(state: State<AppState>, files: Vec<String>) -> Result<Copied> {
+    let mut made = Vec::new();
+    let after = run(&state, "Duplikér skærm", |project| {
+        let mut screens = layout::read(project).0.skaerme;
+        let mut changes = Vec::new();
+        for file in only_screens(project, &files)? {
+            let Some(from) = screens.iter().find(|p| p.fil == file).cloned() else { continue };
+            let base = file.trim_start_matches("skaerme/").trim_end_matches(".html").to_string();
+            let text = project.text(&file)?.to_string();
+            let name = (1..)
+                .map(|n| if n == 1 { format!("skaerme/{base}-kopi.html") } else { format!("skaerme/{base}-kopi-{n}.html") })
+                .find(|f| !project.exists(f) && !made.contains(f))
+                .unwrap();
+            screens.push(Placed { fil: name.clone(), x: from.x + from.bredde + 120, ..from });
+            changes.push(Change::Create { file: name.clone(), text });
+            made.push(name);
+        }
+        changes.push(layout::save(project, screens)?);
+        Ok(changes)
+    })?;
+    Ok(Copied { files: made, after })
+}
+
+#[tauri::command(async)]
+fn screen_rename(state: State<AppState>, file: String, name: String) -> Result<Added> {
+    let next = format!("skaerme/{}.html", kode::project::slug(name.trim().trim_end_matches(".html")));
+    let after = run(&state, "Omdøb skærm", |project| {
+        only_screens(project, std::slice::from_ref(&file))?;
+        if next == file {
+            return Ok(vec![]);
+        }
+        let mut screens = layout::read(project).0.skaerme;
+        screens.iter_mut().filter(|p| p.fil == file).for_each(|p| p.fil = next.clone());
+        let text = project.text(&file)?.to_string();
+        // Den nye laves først, så den gamle kun forsvinder, hvis navnet er ledigt.
+        Ok(vec![Change::Create { file: next.clone(), text: text.clone() }, Change::Remove { file: file.clone(), text }, layout::save(project, screens)?])
+    })?;
+    Ok(Added { file: next, after })
+}
+
+/// Flyt, ny størrelse, navn på AI'en, og JS til og fra.
+#[tauri::command(async)]
+fn screens_place(state: State<AppState>, screens: Vec<Placed>, label: String) -> Result<After> {
+    run(&state, &label, |project| Ok(vec![layout::save(project, screens)?]))
+}
+
+// ---------- Rettelser ----------
+
+/// De egenskaber, design-fanen kan rette. Resten rettes i koden.
+const PROPERTIES: &[&str] = &[
+    "color", "background-color", "width", "height", "min-width", "max-width", "min-height", "max-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
+    "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "font-size", "font-weight", "line-height", "text-align", "border-radius",
+];
+
+fn known(property: &str) -> Result<()> {
+    let variable = property.strip_prefix("--").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'));
+    if variable || PROPERTIES.contains(&property) { Ok(()) } else { Err("Egenskaben kan ikke rettes her.".into()) }
+}
+
+#[tauri::command(async)]
+fn edit_text(state: State<AppState>, file: String, after: Option<usize>, ordinal: usize, shown: String, wanted: String) -> Result<After> {
+    edit(&state, "Ret tekst", &file, |source| patch::text(source, after, ordinal, &shown, &wanted))
 }
 
 /// Mærket kommer fra skærmen og kan være forfalsket. Det må kun pege på skærmens egen fil eller en CSS-fil.
@@ -183,72 +448,149 @@ struct RuleInfo {
     file: String,
     line: usize,
     selector: String,
-    value: String,
+    /// `None`, når egenskaben ikke er sat i reglen endnu.
+    value: Option<String>,
 }
 
 #[tauri::command(async)]
 fn rule_info(state: State<AppState>, screen: String, mark: String, property: String) -> Result<RuleInfo> {
     let (file, index, is_css) = parse_mark(&mark, &screen)?;
-    let mut open = state.project.lock().unwrap();
-    let source = open.as_mut().ok_or("Intet projekt er åbent.")?.text(file)?;
-    let rules = patch::rules_in(source, is_css);
-    let rule: &css::Rule = rules.get(index).ok_or("Reglen findes ikke længere.")?;
-    let decl = patch::deciding(&rule.decls, &property).ok_or("Egenskaben står ikke i reglen.")?;
-    Ok(RuleInfo { file: file.into(), line: line_of(source, decl.value.start), selector: rule.selector.of(source).into(), value: decl.value.of(source).into() })
+    with(&state, |project| {
+        let source = project.text(file)?;
+        let rules = patch::rules_in(source, is_css);
+        let rule: &css::Rule = rules.get(index).ok_or("Reglen findes ikke længere.")?;
+        let decl = patch::deciding(&rule.decls, &property);
+        Ok(RuleInfo {
+            file: file.into(),
+            line: line_of(source, decl.map_or(rule.selector.start, |d| d.value.start)),
+            selector: short(rule.selector.of(source)),
+            value: decl.map(|d| short(d.value.of(source))),
+        })
+    })
 }
 
 #[tauri::command(async)]
-fn edit_rule(state: State<AppState>, screen: String, mark: String, property: String, value: String) -> Result<Changed> {
+fn edit_rule(state: State<AppState>, screen: String, mark: String, property: String, value: String) -> Result<After> {
+    known(&property)?;
     let (file, index, is_css) = parse_mark(&mark, &screen)?;
-    edit(&state, file, |source| patch::rule(source, is_css, index, &property, &value))
+    edit(&state, "Ret stil", file, |source| patch::rule(source, is_css, index, &property, &value))
 }
 
 #[tauri::command(async)]
-fn edit_element(state: State<AppState>, file: String, id: usize, property: String, value: String, important: bool) -> Result<Changed> {
-    if !["color", "background-color"].contains(&property.as_str()) {
-        return Err("Egenskaben kan ikke rettes endnu.".into());
+fn edit_element(state: State<AppState>, file: String, id: usize, property: String, value: String, important: bool) -> Result<After> {
+    known(&property)?;
+    edit(&state, "Ret stil", &file, |source| patch::inline(source, id, &property, &value, important))
+}
+
+#[tauri::command(async)]
+fn step(state: State<AppState>, back: bool) -> Result<Option<After>> {
+    with(&state, |project| {
+        let done = if back { project.undo()? } else { project.redo()? };
+        Ok(done.map(|s| after(&state, project, &s.changes)))
+    })
+}
+
+// ---------- Kode-fanen ----------
+
+#[derive(Serialize)]
+struct Element {
+    line: usize,
+    code: String,
+    /// Starttagget i editoren.
+    from: usize,
+    to: usize,
+}
+
+#[tauri::command(async)]
+fn element(state: State<AppState>, file: String, id: usize) -> Result<Element> {
+    with(&state, |project| {
+        let source = project.text(&file)?;
+        let page = html::read(source);
+        let tag = page.tags.get(id).ok_or("Elementet findes ikke.")?;
+        let (from, to) = editor::place_of(source, id).ok_or("Elementet findes ikke.")?;
+        Ok(Element { line: line_of(source, tag.span.start), code: short(tag.span.of(source)), from, to })
+    })
+}
+
+#[tauri::command(async)]
+fn tag_at(state: State<AppState>, file: String, place: usize) -> Result<Option<usize>> {
+    with(&state, |project| Ok(editor::tag_at(project.text(&file)?, place)))
+}
+
+#[derive(Serialize)]
+struct Code {
+    text: String,
+    /// Skrevet, men ikke gemt endnu: (udgangspunkt, tekst).
+    draft: Option<(String, String)>,
+}
+
+fn is_code(file: &str) -> Result<()> {
+    if [".html", ".css", ".js"].iter().any(|e| file.ends_with(e)) { Ok(()) } else { Err("Filen kan ikke rettes her.".into()) }
+}
+
+#[tauri::command(async)]
+fn code(state: State<AppState>, file: String) -> Result<Code> {
+    is_code(&file)?;
+    let text = with(&state, |project| Ok(editor::shown(project.text(&file)?)))?;
+    let draft = state.drafts.lock().unwrap().get(&file).cloned();
+    Ok(Code { text, draft })
+}
+
+/// Husker det, der bliver skrevet, så intet går tabt, hvis appen lukker eller fryser.
+#[tauri::command(async)]
+fn draft(state: State<AppState>, file: String, base: String, text: Option<String>) -> Result<()> {
+    is_code(&file)?;
+    let mut drafts = state.drafts.lock().unwrap();
+    match text {
+        Some(text) => drafts.insert(file, (base, text)),
+        None => drafts.remove(&file),
+    };
+    Ok(())
+}
+
+/// Svarer "ændret", hvis filen er blevet en anden, siden der blev skrevet.
+#[tauri::command(async)]
+fn type_code(state: State<AppState>, file: String, base: String, text: String) -> Result<After> {
+    is_code(&file)?;
+    let done = edit(&state, "Ret kode", &file, |source| editor::typed(source, &base, &text))?;
+    let mut drafts = state.drafts.lock().unwrap();
+    if drafts.get(&file).is_some_and(|(_, t)| *t == text) {
+        drafts.remove(&file);
     }
-    edit(&state, &file, |source| patch::inline(source, id, &property, &value, important))
+    Ok(done)
 }
 
-#[tauri::command(async)]
-fn step(state: State<AppState>, back: bool) -> Result<Option<Changed>> {
-    let mut open = state.project.lock().unwrap();
-    let project = open.as_mut().ok_or("Intet projekt er åbent.")?;
-    let done = if back { project.undo()? } else { project.redo()? };
-    done.map(|s| changed(project, &s)).transpose()
-}
-
-#[tauri::command(async)]
-fn line_of_element(state: State<AppState>, file: String, id: usize) -> Result<(usize, String)> {
-    let mut open = state.project.lock().unwrap();
-    let source = open.as_mut().ok_or("Intet projekt er åbent.")?.text(&file)?;
-    let page = kode::html::read(source);
-    let tag = page.tags.get(id).ok_or("Elementet findes ikke.")?;
-    Ok((line_of(source, tag.span.start), tag.span.of(source).into()))
-}
-
-#[tauri::command(async)]
-fn paste_screen(state: State<AppState>, text: String) -> Result<String> {
-    let html = paste::unfence(&text);
-    if paste::is_component(html) {
-        return Err("Det ligner React eller Vue. Bed AI'en om at lave det om til én HTML-fil.".into());
+/// Når appen lukker, gemmes også kode, der ikke er færdig. Passer den ikke til filen længere, lægges den ved siden af.
+fn save_drafts(state: &AppState, project: &mut Project) {
+    for (file, (base, text)) in state.drafts.lock().unwrap().drain() {
+        if project.edit("Ret kode", &file, |source| editor::typed(source, &base, &text)).is_ok() {
+            continue;
+        }
+        let (name, ending) = file.rsplit_once('.').unwrap_or((&file, "html"));
+        let beside = (1..).map(|n| format!("{name}-kladde-{n}.{ending}")).find(|f| !project.exists(f)).unwrap();
+        if let Err(e) = project.write(&beside, &text) {
+            eprintln!("{e}");
+        }
     }
-    if !paste::is_html(html) {
-        return Err("Der er ingen HTML i det, du har kopieret.".into());
-    }
-    let mut open = state.project.lock().unwrap();
-    let project = open.as_mut().ok_or("Intet projekt er åbent.")?;
-    let known = project.screens();
-    let file = (1..).map(|n| format!("skaerme/indsat-{n}.html")).find(|f| !known.contains(f)).unwrap();
-    project.write(&file, html)?;
-    Ok(file)
 }
 
-#[tauri::command(async)]
-fn save_layout(state: State<AppState>, screens: Vec<Placed>) -> Result<()> {
-    let text = serde_json::to_string_pretty(&screens).map_err(|e| e.to_string())?;
-    state.project.lock().unwrap().as_mut().ok_or("Intet projekt er åbent.")?.write("projekt.json", &text)
+/// Holder øje med, om fx Cursor ændrer filerne.
+fn follow(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let state = app.state::<AppState>();
+        let news = {
+            let mut open = state.project.lock().unwrap();
+            let Some(project) = open.as_mut() else { continue };
+            let found = project.poll();
+            if found.files.is_empty() && !found.screens {
+                continue;
+            }
+            let changes = found.files.into_iter().map(|file| Changed { file, line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0) }).collect();
+            After { changes, info: info(&state, project) }
+        };
+        let _ = app.emit("udefra", news);
+    });
 }
 
 #[tauri::command]
@@ -308,6 +650,8 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState {
             project: Mutex::new(None),
+            settings: Mutex::default(),
+            drafts: Mutex::default(),
             views: Mutex::default(),
             pulse: AtomicU64::new(0),
             recovered: AtomicBool::new(false),
@@ -318,9 +662,26 @@ fn main() {
             std::thread::spawn(move || responder.respond(protocol::respond(&app.state::<AppState>(), &request)));
         })
         .invoke_handler(tauri::generate_handler![
-            start, screen_url, screen_closed, edit_text, rule_info, edit_rule, edit_element, step, line_of_element, paste_screen, save_layout, pulse, replace_window, sharpen, test_done, canary
+            start, project_new, project_open, project_example, project_close, project_trust, screen_url, screen_closed, screen_add, screens_remove, screens_copy,
+            screen_rename, screens_place, edit_text, rule_info, edit_rule, edit_element, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
         ])
+        .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            // Skiftes et frosset vindue ud, bliver kladderne og vises i det nye.
+            if let WindowEvent::CloseRequested { .. } = event {
+                let state = window.state::<AppState>();
+                let mut open = state.project.lock().unwrap();
+                if let Some(project) = open.as_mut() {
+                    save_drafts(&state, project);
+                }
+            }
+        })
         .setup(|app| {
+            if app.state::<AppState>().test.is_none() {
+                let folder = app.path().app_config_dir()?;
+                *app.state::<AppState>().settings.lock().unwrap() = Settings::load(&folder);
+            }
+            follow(app.handle().clone());
             guard::open_window(app.handle())?;
             guard::watch(app.handle().clone());
             Ok(())

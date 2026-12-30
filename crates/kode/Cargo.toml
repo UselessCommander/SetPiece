@@ -8,6 +8,7 @@ description = "Læser HTML og CSS med præcise placeringer og retter kun de tegn
 cssparser = "0.38"
 html5gum = "0.9.2"
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 tempfile = "3"

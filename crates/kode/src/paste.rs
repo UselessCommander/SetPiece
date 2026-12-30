@@ -1,5 +1,7 @@
 //! Kode fra en AI-chat. Fra Offstage.
 
+use crate::html;
+
 /// Fjerner kodeblok-tegn og tekst før og efter koden.
 pub fn unfence(text: &str) -> &str {
     if text.trim_start().starts_with('<') {
@@ -31,4 +33,13 @@ pub fn is_component(text: &str) -> bool {
 
 pub fn is_html(text: &str) -> bool {
     text.trim_start_matches('\u{feff}').trim_start().starts_with('<') && !is_component(text)
+}
+
+/// Skærmens navn: titlen, eller den første overskrift.
+pub fn title(source: &str) -> Option<String> {
+    let page = html::read(source);
+    let of = |name: &str| {
+        page.texts.iter().find(|t| t.after.is_some_and(|a| page.tags[a].name == name && !page.tags[a].foreign)).map(|t| html::shown(source, t).trim().to_string())
+    };
+    of("title").filter(|t| !t.is_empty() && !["document", "untitled", "mockup"].contains(&t.to_lowercase().as_str())).or_else(|| of("h1")).filter(|t| !t.is_empty())
 }

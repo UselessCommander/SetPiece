@@ -220,6 +220,11 @@ pub fn safe_value(value: &str) -> bool {
     depth == 0 && quote.is_none()
 }
 
+/// Ordene i en værdi. En parentes tæller med til sit ord, så `calc(1px + 2px)` er ét.
+pub fn words(value: &str) -> Vec<Span> {
+    items(value, 0).into_iter().filter(|i| !matches!(i.what, What::Space)).map(|i| i.span).collect()
+}
+
 /// Er det her ord i værdien en farve? Bruges til at finde farven i fx `background`.
 pub fn colors(value: &str) -> Vec<Span> {
     items(value, 0)

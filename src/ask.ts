@@ -3,6 +3,8 @@
 export type Box = { x: number; y: number; w: number; h: number }
 export type FoundText = { text: string; /** Skrevet af JavaScript, så filens tekst bliver ikke vist. */ js: boolean; rect: Box; after: number | null; ordinal: number }
 export type Found = {
+  /** `i12` er starttag 12 i filen. `j3` findes kun, mens siden vises. */
+  key: string
   id: number | null
   /** `fil`: står i HTML-filen. `js`: lavet af JavaScript. `flere`: samme kode er på siden flere gange. */
   origin: 'fil' | 'js' | 'flere' | 'usynlig'
@@ -11,8 +13,12 @@ export type Found = {
   rect: Box
   color: string
   background: string
+  styles: Record<string, string>
   texts: FoundText[]
 }
+/** Et lag: ét element på siden. */
+export type Layer = { key: string; origin: Found['origin']; tag: string; name: string; text: string; kids: Layer[] }
+export type Home = { mark: string; selector: string; count: number }
 export type Winner = {
   from: 'regel' | 'element' | 'js' | 'js-css' | 'ukendt' | 'ingen'
   mark: string
@@ -49,12 +55,34 @@ const box = (v: unknown): Box => {
   return { x: number(b.x), y: number(b.y), w: number(b.w), h: number(b.h) }
 }
 
+export const checkKey = (v: unknown) => (typeof v === 'string' && /^[ij]\d{1,7}$/.test(v) ? v : null)
+export const checkChain = (v: unknown) => (Array.isArray(v) ? v.slice(0, 500).flatMap((k) => checkKey(k) ?? []) : [])
+
+export function checkTree(v: unknown): Layer[] {
+  let left = 4000
+  const visit = (list: unknown, depth: number): Layer[] => (Array.isArray(list) && depth < 70 ? list : []).flatMap((n) => {
+    const key = checkKey(n?.key)
+    if (!key || left-- <= 0) return []
+    const origin = ['fil', 'flere', 'usynlig'].includes(n.origin) ? n.origin : 'js'
+    return [{ key, origin, tag: text(n.tag, 40), name: text(n.name, 60), text: text(n.text, 60), kids: visit(n.kids, depth + 1) }]
+  })
+  return visit(v, 0)
+}
+
+export function checkHome(v: unknown): Home | null {
+  const h = v as Record<string, unknown> | null
+  return h && typeof h.mark === 'string' && h.mark ? { mark: text(h.mark), selector: text(h.selector), count: count(h.count) ?? 0 } : null
+}
+
 export function checkFound(v: unknown): Found | null {
   if (!v || typeof v !== 'object') return null
   const f = v as Record<string, unknown>
   const id = count(f.id)
   const origin = ['fil', 'flere', 'usynlig'].includes(f.origin as string) ? (f.origin as Found['origin']) : 'js'
+  const styles: Record<string, string> = {}
+  if (f.styles && typeof f.styles === 'object') for (const [name, value] of Object.entries(f.styles).slice(0, 60)) styles[name.slice(0, 40)] = text(value)
   return {
+    key: checkKey(f.key) ?? '', styles,
     id, origin: id === null && origin !== 'usynlig' ? 'js' : origin, tag: text(f.tag, 60), classes: text(f.classes), rect: box(f.rect), color: text(f.color, 80), background: text(f.background, 80),
     texts: (Array.isArray(f.texts) ? f.texts.slice(0, 200) : []).map((t) => ({ text: text(t?.text, 1e6), js: t?.js === true, rect: box(t?.rect), after: count(t?.after), ordinal: count(t?.ordinal) ?? 1e9 })),
   }

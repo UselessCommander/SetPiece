@@ -1,7 +1,9 @@
 //! Appens kerne: fra klik til kode. Kender hverken Tauri eller brugerfladen, så alt kan testes for sig.
 
 pub mod css;
+pub mod editor;
 pub mod html;
+pub mod layout;
 pub mod paste;
 pub mod patch;
 pub mod project;

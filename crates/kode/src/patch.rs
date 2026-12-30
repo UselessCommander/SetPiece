@@ -114,9 +114,20 @@ pub fn style_blocks(page: &Html) -> impl Iterator<Item = Span> + '_ {
     })
 }
 
+const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
 /// Den samlede egenskab, som også sætter den enkelte.
 pub fn shorthand(property: &str) -> Option<&'static str> {
-    (property == "background-color").then_some("background")
+    match property {
+        "background-color" => Some("background"),
+        "font-size" | "font-weight" | "line-height" => Some("font"),
+        _ => ["padding", "margin"].into_iter().find(|p| side(property, p).is_some()),
+    }
+}
+
+fn side(property: &str, shorthand: &str) -> Option<usize> {
+    let name = property.strip_prefix(shorthand)?.strip_prefix('-')?;
+    SIDES.iter().position(|s| *s == name)
 }
 
 /// Den egenskab i reglen, der bestemmer værdien. Den sidste vinder, medmindre en tidligere er `!important`.
@@ -126,18 +137,35 @@ pub fn deciding<'a>(decls: &'a [css::Decl], property: &str) -> Option<&'a css::D
 }
 
 /// Hvor i værdien der skal skrives. I `background: #fff url(a.png)` er det kun farven.
-fn target(value: &str, decl: &css::Decl, property: &str) -> Result<Span, Refused> {
+/// `None` betyder, at egenskaben skal skrives for sig selv lige efter, fx `padding: 8px; padding-left: 4px`.
+fn target(value: &str, decl: &css::Decl, property: &str) -> Result<Option<Span>, Refused> {
     if decl.name == property {
-        return Ok(Span::new(0, value.len()));
+        return Ok(Some(Span::new(0, value.len())));
+    }
+    if let Some(side) = side(property, &decl.name) {
+        let words = css::words(value);
+        return Ok(if words.len() == 4 { Some(words[side]) } else { None });
+    }
+    if property != "background-color" {
+        return Ok(None);
     }
     match css::colors(value).as_slice() {
-        [one] => Ok(*one),
-        _ if !value.contains(char::is_whitespace) && value.starts_with("var(") => Ok(Span::new(0, value.len())),
+        [one] => Ok(Some(*one)),
+        _ if !value.contains(char::is_whitespace) && value.starts_with("var(") => Ok(Some(Span::new(0, value.len()))),
         _ => Err("Baggrunden er mere end en enkelt farve. Ret den i koden.".into()),
     }
 }
 
-/// Retter en værdi i en regel. Nummeret kommer fra `rules_in`.
+/// En ny egenskab efter en anden, sat op på samme måde.
+fn following(source: &str, decl: &css::Decl, written: &str) -> Patch {
+    let line = source[..decl.span.start].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &source[line..decl.span.start];
+    let end = if source[..line].ends_with("\r\n") { "\r\n" } else { "\n" };
+    let gap = if line > 0 && indent.chars().all(char::is_whitespace) { format!(";{end}{indent}") } else { "; ".into() };
+    Patch::insert(decl.span.end, format!("{gap}{written}"))
+}
+
+/// Retter eller tilføjer en værdi i en regel. Nummeret kommer fra `rules_in`.
 pub fn rule(source: &str, is_css: bool, index: usize, property: &str, value: &str) -> Result<Patch, Refused> {
     let value = value.trim();
     if !css::safe_value(value) {
@@ -145,12 +173,37 @@ pub fn rule(source: &str, is_css: bool, index: usize, property: &str, value: &st
     }
     let rules = rules_in(source, is_css);
     let found = rules.get(index).ok_or("Reglen findes ikke længere i filen.")?;
-    let decl = deciding(&found.decls, property).ok_or("Egenskaben står ikke i reglen.")?;
-    let inner = target(decl.value.of(source), decl, property)?;
-    let patch = Patch::replace(source, Span::new(decl.value.start + inner.start, decl.value.start + inner.end), value);
+    let decided = deciding(&found.decls, property);
+    let inner = match decided {
+        Some(decl) => target(decl.value.of(source), decl, property)?.map(|s| Span::new(decl.value.start + s.start, decl.value.start + s.end)),
+        None => None,
+    };
+    let patch = match (inner, decided.or(found.decls.last())) {
+        (Some(span), _) => Patch::replace(source, span, value),
+        (None, Some(decl)) => {
+            let important = if decided.is_some_and(|d| d.important) { " !important" } else { "" };
+            following(source, decl, &format!("{property}: {value}{important}"))
+        }
+        (None, None) => Patch::insert(found.body, format!(" {property}: {value}; ")),
+    };
     let next = rules_in(&patch.apply(source).ok_or("Rettelsen passede ikke til filen.")?, is_css);
-    let same = next.len() == rules.len() && next.iter().zip(&rules).all(|(a, b)| a.decls.len() == b.decls.len());
+    let same = next.len() == rules.len()
+        && next.iter().zip(&rules).enumerate().all(|(i, (a, b))| a.decls.len() == b.decls.len() + usize::from(i == index && inner.is_none()));
     if same { Ok(patch) } else { Err("Værdien ville ændre mere end den ene egenskab.".into()) }
+}
+
+/// Den mindste ændring, der gør den ene tekst til den anden.
+pub fn diff(before: &str, after: &str) -> Patch {
+    let mut head = before.bytes().zip(after.bytes()).take_while(|(a, b)| a == b).count();
+    while !before.is_char_boundary(head) || !after.is_char_boundary(head) {
+        head -= 1;
+    }
+    let most = before.len().min(after.len()) - head;
+    let mut tail = before.bytes().rev().zip(after.bytes().rev()).take(most).take_while(|(a, b)| a == b).count();
+    while !before.is_char_boundary(before.len() - tail) || !after.is_char_boundary(after.len() - tail) {
+        tail -= 1;
+    }
+    Patch { at: head, old: before[head..before.len() - tail].into(), new: after[head..after.len() - tail].into() }
 }
 
 /// "Kun denne": skriver værdien i elementets egen `style`.
@@ -181,20 +234,15 @@ pub fn inline(source: &str, tag: usize, property: &str, value: &str, important: 
             let decls = css::inline(&text);
             let Some(quote) = attr.quote else {
                 // Uden anførselstegn er der ikke plads til mellemrum, så hele værdien sættes i dem.
-                let next = match deciding(&decls, property) {
-                    Some(d) => {
-                        let inner = target(d.value.of(&text), d, property)?;
-                        format!("{}{value}{}", &text[..d.value.start + inner.start], &text[d.value.start + inner.end..])
-                    }
+                let next = match place(&decls, &text, property)? {
+                    Some(inner) => format!("{}{value}{}", &text[..inner.start], &text[inner.end..]),
                     None => format!("{}; {written}", text.trim_end().trim_end_matches(';')),
                 };
                 return finish(source, &page, Patch::replace(source, span, &format!("\"{}\"", escape(&next, '"'))));
             };
-            match deciding(&decls, property) {
-                Some(d) => {
-                    let inner = target(d.value.of(&text), d, property)?;
-                    let place = |at: usize| raw_at(&pieces, at, span.end);
-                    let raw = Span::new(place(d.value.start + inner.start), place(d.value.start + inner.end));
+            match place(&decls, &text, property)? {
+                Some(inner) => {
+                    let raw = Span::new(raw_at(&pieces, inner.start, span.end), raw_at(&pieces, inner.end, span.end));
                     Patch::replace(source, raw, &escape(value, quote))
                 }
                 None => {
@@ -207,6 +255,12 @@ pub fn inline(source: &str, tag: usize, property: &str, value: &str, important: 
         }
     };
     finish(source, &page, patch)
+}
+
+/// Hvor i `style` værdien allerede står.
+fn place(decls: &[css::Decl], text: &str, property: &str) -> Result<Option<Span>, Refused> {
+    let Some(d) = deciding(decls, property) else { return Ok(None) };
+    Ok(target(d.value.of(text), d, property)?.map(|s| Span::new(d.value.start + s.start, d.value.start + s.end)))
 }
 
 /// Fra en plads i den læste tekst til pladsen i filen.

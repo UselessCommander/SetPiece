@@ -1,10 +1,11 @@
 /** Prøverne fra planen, kørt inde i den rigtige app på hvert system. Startes med SETPIECE_PROEVE. */
 import type { Root } from 'react-dom/client'
-import { App } from './App'
-import { api, type Changed, type Placed } from './api'
+import { EditorView } from '@codemirror/view'
+import { api, type Changed, type Info } from './api'
 import { ask, checkFound, checkWinner, type Found } from './ask'
 import { measureZoom } from './measure'
 import { canvas, fit } from './view'
+import { Workspace } from './Workspace'
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -44,7 +45,7 @@ async function texts(file: string, js: boolean, log: (line: string) => void) {
     for (const t of el.texts) {
       if (t.js) { result.writtenByJs++; continue }
       let done: Changed
-      try { done = await api.text(file, t.after, t.ordinal, t.text, `${t.text}§§`) } catch { result.refused.push(`${el.tag}: ${t.text.trim().slice(0, 40)}`); continue }
+      try { done = (await api.text(file, t.after, t.ordinal, t.text, `${t.text}§§`)).changes[0] } catch { result.refused.push(`${el.tag}: ${t.text.trim().slice(0, 40)}`); continue }
       await page.load()
       const now = await page.snapshot()
       const changed = now.flatMap((text, i) => (text !== before[i] ? [i] : []))
@@ -60,7 +61,7 @@ async function texts(file: string, js: boolean, log: (line: string) => void) {
   return result
 }
 
-/** Retter farven på hvert element der, hvor appen siger, den er bestemt, og ser, om elementet får den. */
+/** Retter farver, luft, skrift og hjørner på hvert element der, hvor appen siger, den er bestemt, og ser, om elementet får den. */
 async function colours(file: string, js: boolean, log: (line: string) => void) {
   const page = new Loose(file, js)
   await page.load()
@@ -70,19 +71,19 @@ async function colours(file: string, js: boolean, log: (line: string) => void) {
   const result = { file, js, rules: 0, elements: 0, notInFile: {} as Record<string, number>, refused: [] as string[], wrong: [] as string[] }
   const tried = new Set<string>()
   const wanted = 'rgb(18, 52, 86)'
+  const values = { color: '#123456', 'background-color': '#123456', 'padding-left': '23px', 'margin-top': '23px', 'font-size': '23px', 'border-radius': '23px' }
   for (const el of elements) {
-    for (const property of ['color', 'background-color'] as const) {
-      const winner = checkWinner(await page.ask('winner', { id: el.id, property }))
+    for (const [property, value] of Object.entries(values)) {
+      const winner = checkWinner(await page.ask('winner', { key: el.key, property }))
       if (winner.from !== 'regel') { result.notInFile[winner.from] = (result.notInFile[winner.from] ?? 0) + 1; continue }
       const key = winner.mark + property
       if (tried.has(key)) continue
       tried.add(key)
-      try { await api.rule(file, winner.mark, property, '#123456') } catch (e) { result.refused.push(`${winner.selector} ${property}: ${e}`); continue }
+      try { await api.rule(file, winner.mark, property, value) } catch (e) { result.refused.push(`${winner.selector} ${property}: ${e}`); continue }
       await page.load()
       await wait(350)
-      const now = await page.styles()
-      const mine = now.find(([id]) => id === el.id)
-      if (mine?.[property === 'color' ? 1 : 2] !== wanted) result.wrong.push(`${winner.selector} ${property}: ${mine}`)
+      const mine = checkFound(await page.ask('describe', { key: el.key }))?.styles[property]
+      if (mine !== (value.startsWith('#') ? wanted : value)) result.wrong.push(`${winner.selector} ${property}: ${mine}`)
       result.rules++
       await api.step(true)
     }
@@ -111,7 +112,7 @@ async function hostile() {
     await wait(500)
     found = (await page.ask('result')) as Record<string, unknown> | null
   }
-  const files = (await api.start()).screens.map((s) => s.fil)
+  const files = (await api.start()).project!.screens.map((s) => s.fil)
   const escaped = Object.entries(found ?? {}).filter(([, v]) => String(v).startsWith('LYKKEDES')).map(([k, v]) => `${k}: ${v}`)
   if (!found) escaped.push('Testsiden svarede ikke')
   if (files.some((f) => f.includes('indsat'))) escaped.push('En skærm fik lavet en fil')
@@ -126,7 +127,136 @@ async function hostile() {
   return { attempts: found, escaped }
 }
 
-export async function runTests(kind: string, root: Root, screens: Placed[], folder: string, recovered: boolean) {
+/** Venter på noget i brugerfladen. */
+async function until<T>(find: () => T | null | undefined | false, what = String(find)): Promise<T> {
+  for (let i = 0; i < 80; i++) {
+    const found = find()
+    if (found) return found
+    await wait(100)
+  }
+  throw `Kom ikke: ${what}`
+}
+const fieldNamed = <T extends HTMLInputElement | HTMLTextAreaElement = HTMLInputElement>(label: string, selector: string, near = '') =>
+  [...document.querySelectorAll(`.panel ${near} label`)].filter((l) => l.firstChild?.textContent === label).map((l) => l.querySelector<T>(selector)).find((el) => el && !el.disabled)
+const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.firstChild?.textContent?.startsWith(label) && !b.disabled)
+const press = (key: string, more: KeyboardEventInit = {}) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...more }))
+function fill(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const kind = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement
+  el.focus()
+  Object.getOwnPropertyDescriptor(kind.prototype, 'value')!.set!.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  setTimeout(() => el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })), 50)
+}
+
+/** Går fase 1 igennem, som en bruger ville: indsæt, markér, ret, skriv kode, fortryd, sammenlign. */
+async function work(app: (first: Info) => void, project: Info) {
+  const steps: Record<string, unknown> = {}
+  const wrong: string[] = []
+  const check = (name: string, ok: unknown, seen: unknown = ok) => { steps[name] = ok ? 'ok' : seen ?? 'nej'; if (!ok) wrong.push(`${name}: ${JSON.stringify(seen)}`) }
+  app({ ...project, screens: [] })
+  await wait(500)
+  const html = '<!doctype html><html lang="da"><head><title>Kaffe</title><style>.kort{padding:20px;color:#333}.knap{background:#0a7d5c;padding:10px 16px}</style></head><body>\n<main><section class="kort"><h1>Kaffe</h1><p>Frisk hver dag.</p><button class="knap">Køb</button></section><section class="kort"><h2>Te</h2><button class="knap">Køb te</button></section></main>\n</body></html>'
+  const data = new DataTransfer()
+  data.setData('text/plain', `Her er siden:\n\`\`\`html\n${html}\n\`\`\``)
+  const begun = performance.now()
+  document.body.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData: data }))
+  const name = await until(() => document.querySelector<HTMLElement>('.name[data-chosen="true"]'), 'den indsatte skærm')
+  const file = name.dataset.file!
+  const frame = () => [...document.querySelectorAll<HTMLElement>('.world .screen')].find((el) => el.dataset.file === file)!.querySelector<HTMLIFrameElement>('iframe:last-of-type')!.contentWindow
+  const all = async () => ((await ask(frame(), 'all')) as unknown[]).map((v) => checkFound(v)!)
+  const first = async (tag: string) => (await all().catch(() => [])).find((e) => e.tag === tag)
+  const settle = async (ok: (list: Found[]) => boolean) => {
+    for (let i = 0; i < 40; i++) { if (ok(await all().catch(() => []))) return true; await wait(150) }
+    return false
+  }
+  check('indsæt', await settle((l) => l.some((e) => e.tag === 'h1')))
+  steps.indsætMs = Math.round(performance.now() - begun)
+  await until(() => document.querySelectorAll('.layer').length > 1, 'lag')
+  await wait(1800)
+
+  const s = (await api.start()).project!.screens.find((s) => s.fil === file)!
+  const area = document.querySelector<HTMLElement>('.area')!
+  canvas.move({ x: 40 - s.x, y: 40 - s.y, z: 1 })
+  await wait(400)
+  const click = async (tag: string, more: PointerEventInit = {}) => {
+    const el = (await first(tag))!
+    const r = area.getBoundingClientRect()
+    area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 40 + el.rect.x + 3, clientY: r.top + 40 + el.rect.y + 3, ...more }))
+    dispatchEvent(new PointerEvent('pointerup'))
+    await wait(500)
+    return document.querySelector('.area > .mark b')?.textContent
+  }
+  check('klik tager det yderste', (await click('h1')) === 'Sektion', document.querySelector('.area > .mark b')?.textContent)
+  check('dobbeltklik går dybere', (await click('h1', { detail: 2 })) === 'Overskrift', document.querySelector('.area > .mark b')?.textContent)
+  await click('h1', { detail: 2 })
+  const writer = document.querySelector<HTMLTextAreaElement>('.writer')
+  check('skriv på lærredet', writer)
+  if (writer) { fill(writer, 'Kaffe & kage'); check('teksten rettes', await settle((l) => l.some((e) => e.texts[0]?.text === 'Kaffe & kage'))) }
+  press('Escape')
+  await wait(200)
+  check('ctrl+klik tager det inderste', (await click('button', { ctrlKey: true })) === 'Knap')
+  fill(await until(() => fieldNamed('oppe', 'input'), 'luft'), '30')
+  check('luft på én', await settle((l) => l.filter((e) => e.tag === 'button').map((e) => e.styles['padding-top']).join() === '30px,10px'), (await all()).filter((e) => e.tag === 'button').map((e) => e.styles['padding-top']))
+  ;(await until(() => button('Alle med .knap'), 'Alle med .knap')).click()
+  await wait(700)
+  fill(await until(() => fieldNamed('Baggrund', 'input:not([type])'), 'baggrund'), '#ff0000')
+  check('farve på alle', await settle((l) => l.filter((e) => e.tag === 'button').every((e) => e.background === 'rgb(255, 0, 0)')))
+
+  ;(await until(() => button('Kode'), 'Kode')).click()
+  const editor = await until(() => { const el = document.querySelector<HTMLElement>('.cm-editor'); return el && EditorView.findFromDOM(el) }, 'editor')
+  await wait(500)
+  const type = (from: string, to: string) => { const text = editor.state.doc.toString(); const at = text.indexOf(from); editor.dispatch({ changes: { from: at, to: at + from.length, insert: to } }) }
+  check('koden viser rettelserne', editor.state.doc.toString().includes('Kaffe &amp; kage'), editor.state.doc.toString())
+  type('Frisk hver dag.', 'Frisk hver time.')
+  check('kode vises live', await settle((l) => l.some((e) => e.texts[0]?.text === 'Frisk hver time.')))
+  type('color:#333}', 'color:#333')
+  await wait(1200)
+  check('fejl i koden meldes', document.querySelector('.code .note')?.textContent?.includes('Fejl på linje'))
+  check('sidste gode udgave bliver', (await all()).some((e) => e.texts[0]?.text === 'Frisk hver time.'))
+  type('color:#333', 'color:#333}')
+  await wait(1200)
+  check('fejlen forsvinder', !document.querySelector('.code .note'), document.querySelector('.code .note')?.textContent)
+
+  ;(await until(() => button('Design'), 'Design')).click()
+  let undone = 0
+  for (; undone < 20 && button('Fortryd') && (await api.code(file)).text !== html; undone++) { button('Fortryd')!.click(); await wait(500) }
+  check('fortryd går hele vejen tilbage', (await api.code(file)).text === html, (await api.code(file)).text)
+  steps.fortrudt = undone
+  for (let i = 0; i < undone; i++) { button('Gentag')?.click(); await wait(400) }
+  check('gentag', (await api.code(file)).text.includes('Frisk hver time.'))
+
+  press('Escape')
+  document.querySelector(`.name[data-file="${file}"] span`)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  dispatchEvent(new PointerEvent('pointerup'))
+  await wait(300)
+  press('d', { ctrlKey: true })
+  const twin = await until(() => { const n = document.querySelector<HTMLElement>('.name[data-chosen="true"]'); return n && n.dataset.file !== file && n }, 'kopien')
+  document.querySelector(`.name[data-file="${file}"] span`)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, shiftKey: true }))
+  dispatchEvent(new PointerEvent('pointerup'))
+  ;(await until(() => button('Sammenlign'), 'Sammenlign')).click()
+  check('sammenlign', await until(() => document.querySelectorAll('.compare iframe').length === 2, 'to skærme'))
+  await wait(1500)
+  press('Escape')
+  await wait(300)
+  press('Escape')
+  check('luk sammenlign', !document.querySelector('.compare'))
+  document.querySelector(`.name[data-file="${twin.dataset.file}"] span`)!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+  dispatchEvent(new PointerEvent('pointerup'))
+  await wait(300)
+  const shown = () => document.querySelectorAll('.world .screen').length
+  const before = shown()
+  const at = performance.now()
+  press('Delete')
+  await until(() => shown() === before - 1, `skærmen slettes. Valgt: ${[...document.querySelectorAll<HTMLElement>('.name[data-chosen="true"]')].map((n) => n.dataset.file)}. Før ${before}`).catch((e) => { throw `${e}. Nu ${shown()}. ${document.querySelector('.message')?.textContent}` })
+  steps.sletMs = Math.round(performance.now() - at)
+  press('z', { ctrlKey: true })
+  check('slet og fortryd', await until(() => shown() === before, 'skærmen kommer igen'))
+  return { steps, wrong }
+}
+
+export async function runTests(kind: string, root: Root, project: Info, recovered: boolean) {
+  const { screens } = project
+  const app = (first: Info, recovered = false) => root.render(<Workspace first={first} recovered={recovered} onClose={() => {}} />)
   const base = { system: navigator.userAgent, pixels: devicePixelRatio, kind }
   try {
     if (kind === 'kode') {
@@ -138,17 +268,18 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       }
       return void (await api.done({ ...base, reports }))
     }
+    if (kind === 'arbejde') return void (await api.done({ ...base, ...(await work(app, project)) }))
     if (kind === 'ond') return void (await api.done({ ...base, ...(await hostile()) }))
     if (kind === 'frys') {
       const first = 'skaerme/budget-01.html'
       if (recovered) {
         // Vinduet er skiftet ud. Rettelsen skal være der endnu og kunne fortrydes.
-        root.render(<App first={screens} recovered folder={folder} />)
+        app(project, true)
         const page = new Loose(first, false)
         await page.load()
         const saved = (await page.snapshot()).some((t) => t.includes('Reddet'))
         const undone = await api.step(true)
-        return void (await api.done({ ...base, outcome: 'vinduet blev skiftet ud', saved, undo: undone?.new.length !== undefined }))
+        return void (await api.done({ ...base, outcome: 'vinduet blev skiftet ud', saved, undo: !!undone?.changes.length }))
       }
       const page = new Loose(first, true)
       await page.load()
@@ -157,12 +288,12 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       await api.text(first, t.after, t.ordinal, t.text, 'Reddet')
       page.remove()
       const loop = { fil: 'skaerme/loekke.html', x: 0, y: -1000, bredde: 390, hoejde: 844 }
-      root.render(<App first={[...screens, loop]} recovered={false} folder={folder} />)
+      app({ ...project, screens: [...screens, loop] })
       // Når vi hertil, fryser skærmen alene. Så skal appen slå dens JS fra, og alle skærme skal svare igen.
       let silent: string[] = []
       for (let i = 0; i < 40; i++) {
         await wait(1000)
-        if (![...document.querySelectorAll('.name')].some((el) => el.textContent?.includes('loekke.html') && el.textContent.includes('JS fra'))) continue
+        if (![...document.querySelectorAll('.name')].some((el) => el.textContent?.includes('loekke') && el.textContent.includes('JS fra'))) continue
         const answers = [...document.querySelectorAll<HTMLElement>('.screen')].map((el) =>
           ask(el.querySelector<HTMLIFrameElement>('iframe:last-of-type')?.contentWindow, 'ping', {}, 3000).then(() => '', () => el.dataset.file!))
         silent = (await Promise.all(answers)).filter(Boolean)
@@ -177,32 +308,27 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
     }
     if (kind === 'ramme') {
       // En overskrift, der glider ind fra højre, når siden bliver vist. Rammen skal ende dér, hvor overskriften ender.
-      const fil = await api.paste('<!doctype html><title>Glid</title><style>h1{color:#c63;animation:ind .8s both}@keyframes ind{from{opacity:0;transform:translateX(30px)}}</style><h1>Tiderne</h1>')
-      const only = { fil, x: 0, y: 0, bredde: 800, hoejde: 600 }
-      root.render(<App first={[only]} recovered={false} folder={folder} />)
+      const { file, after } = await api.add('<!doctype html><title>Glid</title><style>h1{color:#c63;animation:ind .8s both}@keyframes ind{from{opacity:0;transform:translateX(30px)}}</style><h1>Tiderne</h1>', { x: 0, y: 0, bredde: 800, hoejde: 600 })
+      app({ ...after.info, screens: after.info.screens.filter((s) => s.fil === file) })
       await wait(3000)
       const area = document.querySelector('.area')!
       const r = area.getBoundingClientRect()
-      const mark = document.querySelector<HTMLElement>('.mark')!
+      const mark = document.querySelector<HTMLElement>('.area > .mark')!
       canvas.move({ x: 50, y: 50, z: 1 })
       const read = () => [parseFloat(mark.style.left) - 50, parseFloat(mark.style.top) - 50]
       area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 80, clientY: r.top + 85 }))
       await wait(600)
       const clicked = read()
-      const field = document.querySelector<HTMLInputElement>('.colour input')!
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '#ff0000')
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-      await wait(200)
-      document.querySelector<HTMLButtonElement>('.colour button')!.click()
+      fill(await until(() => fieldNamed('Tekst', 'input:not([type])')), '#ff0000')
       await wait(3000)
       const edited = read()
-      const frame = document.querySelector<HTMLIFrameElement>('.screen iframe:last-of-type')!.contentWindow
+      const frame = [...document.querySelectorAll<HTMLElement>('.world .screen')].find((el) => el.dataset.file === file)!.querySelector<HTMLIFrameElement>('iframe:last-of-type')!.contentWindow
       const h1 = ((await ask(frame, 'all')) as unknown[]).map((v) => checkFound(v)!).find((e) => e.tag === 'h1')!
       const right = [h1.rect.x, h1.rect.y]
       return void (await api.done({ ...base, klikket: clicked, rettet: edited, rigtigt: right, farve: h1.color, passer: Math.abs(edited[0] - right[0]) < 1 && Math.abs(edited[1] - right[1]) < 1 }))
     }
     if (kind === 'zoom' || kind === 'skarp') {
-      root.render(<App first={screens} recovered={false} folder={folder} />)
+      app(project)
       await wait(9000)
       const area = document.querySelector('.area')!.getBoundingClientRect()
       const start = fit(screens, area.width, area.height)
@@ -239,9 +365,9 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       const [x, y] = [20 + (h1.rect.x + 5) * 2, 20 + (h1.rect.y + h1.rect.h / 2) * 2]
       document.querySelector('.area')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + x * k, clientY: r.top + y * k }))
       await wait(400)
-      const hit = document.querySelector('.mark')?.textContent
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      const inner = checkFound(await ask(document.querySelector('iframe')!.contentWindow, 'describe', { id: 0 }))
+      const hit = document.querySelector('.area > .mark')?.textContent
+      press('Escape')
+      const inner = checkFound(await ask(document.querySelector('iframe')!.contentWindow, 'describe', { key: 'i0' }))
       return void (await api.done({ ...base, klar: true, klik: hit, forstoerret: visualViewport?.scale, indre: [innerWidth, innerHeight], areal: document.querySelector('.area')!.clientWidth, bredde: inner?.rect.w }, false))
     }
     await api.done({ ...base, fejl: `Ukendt prøve: ${kind}` })
