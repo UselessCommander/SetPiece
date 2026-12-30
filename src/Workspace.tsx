@@ -67,6 +67,13 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const say = useCallback((text: unknown) => setNote({ text: String(text) }), [])
   const runsJs = useCallback((s: Placed) => info.trusted && s.js !== false && !stopped.has(s.fil), [info.trusted, stopped])
 
+  // En besked, der ikke skal svares på, går væk af sig selv.
+  useEffect(() => {
+    if (!note || note.action) return
+    const timer = setTimeout(() => setNote(null), 4000 + note.text.length * 60)
+    return () => clearTimeout(timer)
+  }, [note])
+
   // ---------- Lærredet flyttes uden om React, så det kan følge med musen ----------
 
   const drawMark = useCallback(() => {

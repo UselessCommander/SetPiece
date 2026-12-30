@@ -376,7 +376,9 @@ fn screens_copy(state: State<AppState>, files: Vec<String>) -> Result<Copied> {
         let mut changes = Vec::new();
         for file in only_screens(project, &files)? {
             let Some(from) = screens.iter().find(|p| p.fil == file).cloned() else { continue };
-            let base = file.trim_start_matches("skaerme/").trim_end_matches(".html").to_string();
+            let base = file.trim_start_matches("skaerme/").trim_end_matches(".html");
+            // En kopi af en kopi hedder "-kopi-2" og ikke "-kopi-kopi".
+            let base = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-').strip_suffix("-kopi").unwrap_or(base).to_string();
             let text = project.text(&file)?.to_string();
             let name = (1..)
                 .map(|n| if n == 1 { format!("skaerme/{base}-kopi.html") } else { format!("skaerme/{base}-kopi-{n}.html") })

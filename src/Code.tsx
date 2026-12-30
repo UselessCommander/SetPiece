@@ -212,8 +212,8 @@ export function Code(props: Props) {
       {other !== null && (
         <div className="both" role="alertdialog" aria-label="To udgaver">
           <p>Filen er ændret et andet sted, mens du skrev. Hvilken udgave vil du beholde?</p>
-          <div><strong>Din</strong><pre>{around(text(), other)}</pre><button onClick={keepMine}>Behold min</button></div>
-          <div><strong>Den anden</strong><pre>{around(other, text())}</pre><button onClick={useOther}>Brug den anden</button></div>
+          <div><strong>Din</strong><pre>{onlyIn(text(), other)}</pre><button onClick={keepMine}>Behold min</button></div>
+          <div><strong>Den anden</strong><pre>{onlyIn(other, text())}</pre><button onClick={useOther}>Brug den anden</button></div>
         </div>
       )}
       <div className="editor" ref={place} />
@@ -221,12 +221,14 @@ export function Code(props: Props) {
   )
 }
 
-/** Det stykke, hvor de to er forskellige, med lidt omkring. */
-function around(mine: string, theirs: string) {
-  const [a, b] = [mine.split('\n'), theirs.split('\n')]
-  let from = 0
-  while (from < a.length && a[from] === b[from]) from++
-  let same = 0
-  while (same < Math.min(a.length, b.length) - from && a[a.length - 1 - same] === b[b.length - 1 - same]) same++
-  return a.slice(Math.max(0, from - 2), Math.min(a.length, Math.max(from + 1, a.length - same) + 2)).slice(0, 40).join('\n')
+/** De linjer, der kun står i den ene udgave. */
+function onlyIn(mine: string, theirs: string) {
+  const left = new Map<string, number>()
+  for (const line of theirs.split('\n')) left.set(line, (left.get(line) ?? 0) + 1)
+  const only = mine.split('\n').flatMap((line, i) => {
+    const n = left.get(line) ?? 0
+    left.set(line, n - 1)
+    return n > 0 ? [] : [`${i + 1}: ${line.trim()}`]
+  })
+  return only.length ? only.slice(0, 40).join('\n') : 'Her mangler linjer, som den anden har.'
 }

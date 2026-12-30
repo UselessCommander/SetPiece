@@ -363,7 +363,7 @@ export async function runTests(kind: string, root: Root, project: Info, recovere
       const r = document.querySelector('.area')!.getBoundingClientRect()
       const k = r.width / document.querySelector('.area')!.clientWidth
       const [x, y] = [20 + (h1.rect.x + 5) * 2, 20 + (h1.rect.y + h1.rect.h / 2) * 2]
-      document.querySelector('.area')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + x * k, clientY: r.top + y * k }))
+      document.querySelector('.area')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, ctrlKey: true, clientX: r.left + x * k, clientY: r.top + y * k }))
       await wait(400)
       const hit = document.querySelector('.area > .mark')?.textContent
       press('Escape')
