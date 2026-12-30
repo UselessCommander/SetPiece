@@ -12,6 +12,9 @@ const beat = () => void api.pulse()
 beat()
 setInterval(beat, 700)
 
+// Slippes en fil uden for lærredet, må vinduet ikke åbne den i stedet for appen.
+for (const name of ['dragover', 'drop']) addEventListener(name, (e) => e.preventDefault())
+
 function Main({ start }: { start: Start }) {
   const [project, setProject] = useState(start.project)
   const [recent, setRecent] = useState(start.recent)

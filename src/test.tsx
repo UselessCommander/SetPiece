@@ -251,6 +251,10 @@ async function work(app: (first: Info) => void, project: Info) {
   steps.sletMs = Math.round(performance.now() - at)
   press('z', { ctrlKey: true })
   check('slet og fortryd', await until(() => shown() === before, 'skærmen kommer igen'))
+  const files = new DataTransfer()
+  files.items.add(new File(['<!doctype html><title>Andet</title><p>Trukket ind</p>'], 'Trukket ind.html', { type: 'text/html' }))
+  area.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: files }))
+  check('træk en fil ind', await until(() => document.querySelector('.name[data-file="skaerme/trukket-ind.html"]'), 'filen, der blev trukket ind'))
   return { steps, wrong }
 }
 
