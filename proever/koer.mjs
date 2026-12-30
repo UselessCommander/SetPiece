@@ -55,8 +55,11 @@ const hostile = await run('ond', 60, (r) => r.escaped)
 want(hostile?.escaped?.length === 0, `Isolering: ${hostile?.escaped?.join(', ') ?? hostile?.fejl ?? 'ingen rapport'}`)
 const freeze = await run('frys', 90, (r) => r.outcome)
 want(freeze?.saved && freeze?.undo && !freeze?.silent?.length, `Frossen skærm: ${JSON.stringify(freeze)}`)
-const use = await run('arbejde', 90, (r) => r.steps)
-want(use?.wrong?.length === 0, `Brugerfladen: ${JSON.stringify(use?.wrong ?? use)}`)
+// Flere gange, for skærmene bliver hentet igen hele tiden, og det må ikke komme an på tilfældet.
+for (let i = 0; i < 4; i++) {
+  const use = await run('arbejde', 90, (r) => r.steps)
+  want(use?.wrong?.length === 0, `Brugerfladen: ${JSON.stringify(use?.wrong ?? use)}`)
+}
 // Rigtig mus og rigtigt tastatur: klik, dobbeltklik ind i overskriften, dobbeltklik igen, skriv.
 let clicked = false
 const real = await run('klik', 60, (r) => r.faerdig, true, async (now, i) => {

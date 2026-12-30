@@ -163,7 +163,16 @@ async function work(app: (first: Info) => void, project: Info) {
   const name = await until(() => document.querySelector<HTMLElement>('.name[data-chosen="true"]'), 'den indsatte skærm')
   const file = name.dataset.file!
   const frame = () => [...document.querySelectorAll<HTMLElement>('.world .screen')].find((el) => el.dataset.file === file)!.querySelector<HTMLIFrameElement>('iframe:last-of-type')!.contentWindow
-  const all = async () => ((await ask(frame(), 'all')) as unknown[]).map((v) => checkFound(v)!)
+  // Skiftes skærmen til en ny udgave midt i spørgsmålet, svarer den gamle aldrig. Så spørges den nye.
+  const all = async () => {
+    for (let i = 0; ; i++) {
+      const asked = frame()
+      try { return ((await ask(asked, 'all', {}, 1500)) as unknown[]).map((v) => checkFound(v)!) } catch (e) {
+        steps.ubesvaret = [...((steps.ubesvaret as unknown[]) ?? []), `efter ${Object.keys(steps).at(-1)}, ${frame() === asked ? 'samme' : 'ny'} udgave`]
+        if (i === 4) throw `${e} ${JSON.stringify(steps)}`
+      }
+    }
+  }
   const first = async (tag: string) => (await all().catch(() => [])).find((e) => e.tag === tag)
   const settle = async (ok: (list: Found[]) => boolean) => {
     for (let i = 0; i < 40; i++) { if (ok(await all().catch(() => []))) return true; await wait(150) }
