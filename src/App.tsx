@@ -86,6 +86,25 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const showAll = useCallback(() => move(fit(latest.current.screens, size().width, size().height)), [move])
   useEffect(showAll, [showAll])
   useEffect(drawMark, [selected, screens, drawMark])
+  // Elementet kan flytte sig, efter at det er målt, fx når siden glider ind. Kun rammen følger med, så felter ikke nulstilles.
+  const [heldFile, heldId] = [selected?.file, selected?.found.id]
+  useEffect(() => {
+    if (!heldFile || heldId === null || heldId === undefined) return
+    let asking = false
+    const timer = setInterval(() => {
+      if (asking) return
+      asking = true
+      ask(windows.current.get(heldFile), 'describe', { id: heldId }).then((v) => {
+        const found = checkFound(v)
+        const now = latest.current.selected
+        if (!found || now?.file !== heldFile || now.found.id !== heldId) return
+        const [a, b] = [now.found.rect, found.rect]
+        if (a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h) return
+        setSelected((s) => (s?.file === heldFile && s.found.id === heldId ? { file: s.file, found: { ...s.found, rect: b } } : s))
+      }, () => {}).finally(() => { asking = false })
+    }, 150)
+    return () => clearInterval(timer)
+  }, [heldFile, heldId])
   useEffect(() => move(view.current), [screens, move])
 
   useEffect(() => {

@@ -175,6 +175,32 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       }
       return void (await api.done({ ...base, outcome: 'skærmene kom ikke igen', saved: false, silent }))
     }
+    if (kind === 'ramme') {
+      // En overskrift, der glider ind fra højre, når siden bliver vist. Rammen skal ende dér, hvor overskriften ender.
+      const fil = await api.paste('<!doctype html><title>Glid</title><style>h1{color:#c63;animation:ind .8s both}@keyframes ind{from{opacity:0;transform:translateX(30px)}}</style><h1>Tiderne</h1>')
+      const only = { fil, x: 0, y: 0, bredde: 800, hoejde: 600 }
+      root.render(<App first={[only]} recovered={false} folder={folder} />)
+      await wait(3000)
+      const area = document.querySelector('.area')!
+      const r = area.getBoundingClientRect()
+      const mark = document.querySelector<HTMLElement>('.mark')!
+      canvas.move({ x: 50, y: 50, z: 1 })
+      const read = () => [parseFloat(mark.style.left) - 50, parseFloat(mark.style.top) - 50]
+      area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 80, clientY: r.top + 85 }))
+      await wait(600)
+      const clicked = read()
+      const field = document.querySelector<HTMLInputElement>('.colour input')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '#ff0000')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(200)
+      document.querySelector<HTMLButtonElement>('.colour button')!.click()
+      await wait(3000)
+      const edited = read()
+      const frame = document.querySelector<HTMLIFrameElement>('.screen iframe:last-of-type')!.contentWindow
+      const h1 = ((await ask(frame, 'all')) as unknown[]).map((v) => checkFound(v)!).find((e) => e.tag === 'h1')!
+      const right = [h1.rect.x, h1.rect.y]
+      return void (await api.done({ ...base, klikket: clicked, rettet: edited, rigtigt: right, farve: h1.color, passer: Math.abs(edited[0] - right[0]) < 1 && Math.abs(edited[1] - right[1]) < 1 }))
+    }
     if (kind === 'zoom' || kind === 'skarp') {
       root.render(<App first={screens} recovered={false} folder={folder} />)
       await wait(9000)
