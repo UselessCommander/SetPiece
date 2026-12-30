@@ -261,6 +261,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const found = checkFound(await ask(target, 'describe', { key }))
       setWriting(null)
       setChosen([])
+      latest.current = { ...latest.current, selected: found && { file, found } }
       setSelected(found && { file, found })
       return found
     } catch (e) { say(e); return null }
@@ -323,6 +324,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     addEventListener('pointerup', up)
   }
   const space = useRef(false)
+  const clicks = useRef({ x: 0, y: 0, time: -1000, count: 0 })
+  const picking = useRef(Promise.resolve())
   const down = (e: React.PointerEvent) => {
     if ((e.button !== 0 && e.button !== 1) || comparing) return
     if ((e.target as HTMLElement).closest('textarea, .message, .banner')) return
@@ -347,7 +350,13 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         void add(null, spot)
       })
     }
-    void pick(at, e.metaKey || e.ctrlKey ? 'inderst' : e.detail > 1 ? 'dobbelt' : 'enkelt', e.shiftKey)
+    // `detail` tæller kun klik i Safaris motor. På Windows er den altid 0 her, så klikkene tælles selv.
+    const last = clicks.current
+    const again = e.timeStamp - last.time < 500 && Math.hypot(at.x - last.x, at.y - last.y) < 6
+    clicks.current = { ...at, time: e.timeStamp, count: again ? last.count + 1 : 1 }
+    const how = e.metaKey || e.ctrlKey ? 'inderst' : clicks.current.count % 2 ? 'enkelt' : 'dobbelt'
+    // Ét ad gangen, så det andet klik kender det, det første markerede.
+    picking.current = picking.current.then(() => pick(at, how, e.shiftKey))
   }
   const dragScreen = (e: React.PointerEvent, file: string) => {
     if (e.button !== 0 || tool !== 'markér') return

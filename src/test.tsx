@@ -178,17 +178,20 @@ async function work(app: (first: Info) => void, project: Info) {
   const area = document.querySelector<HTMLElement>('.area')!
   canvas.move({ x: 40 - s.x, y: 40 - s.y, z: 1 })
   await wait(400)
-  const click = async (tag: string, more: PointerEventInit = {}) => {
+  const click = async (tag: string, more: PointerEventInit = {}, times = 1) => {
+    await wait(600)
     const el = (await first(tag))!
     const r = area.getBoundingClientRect()
-    area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 40 + el.rect.x + 3, clientY: r.top + 40 + el.rect.y + 3, ...more }))
-    dispatchEvent(new PointerEvent('pointerup'))
+    for (let i = 0; i < times; i++) {
+      area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 40 + el.rect.x + 3, clientY: r.top + 40 + el.rect.y + 3, ...more }))
+      dispatchEvent(new PointerEvent('pointerup'))
+    }
     await wait(500)
     return document.querySelector('.area > .mark b')?.textContent
   }
   check('klik tager det yderste', (await click('h1')) === 'Sektion', document.querySelector('.area > .mark b')?.textContent)
-  check('dobbeltklik går dybere', (await click('h1', { detail: 2 })) === 'Overskrift', document.querySelector('.area > .mark b')?.textContent)
-  await click('h1', { detail: 2 })
+  check('dobbeltklik går dybere', (await click('h1', {}, 2)) === 'Overskrift', document.querySelector('.area > .mark b')?.textContent)
+  await click('h1', {}, 2)
   const writer = document.querySelector<HTMLTextAreaElement>('.writer')
   check('skriv på lærredet', writer)
   if (writer) { fill(writer, 'Kaffe & kage'); check('teksten rettes', await settle((l) => l.some((e) => e.texts[0]?.text === 'Kaffe & kage'))) }
@@ -258,6 +261,39 @@ async function work(app: (first: Info) => void, project: Info) {
   return { steps, wrong }
 }
 
+/** Musen og tastaturet styres udefra af koer.mjs, så browserens egne hændelser også bliver prøvet. */
+async function realMouse(app: (first: Info) => void, base: object) {
+  const { file, after } = await api.add('<!doctype html><title>Mus</title><style>main{padding:20px}</style><main><section><h1>Overskrift</h1><p>Tekst</p></section><section><p>Andet</p></section></main>', { x: 0, y: 0, bredde: 400, hoejde: 500 })
+  app({ ...after.info, screens: after.info.screens.filter((s) => s.fil === file) })
+  for (let i = 0; ; i++) {
+    await wait(300)
+    if (document.querySelector('.world .screen iframe') && i > 8) break
+    if (i > 60) throw 'Skærmen kom ikke'
+  }
+  canvas.move({ x: 30, y: 60, z: 1 })
+  await wait(500)
+  const window_ = document.querySelector<HTMLIFrameElement>('.world .screen iframe:last-of-type')!.contentWindow
+  const h1 = ((await ask(window_, 'all')) as unknown[]).map((v) => checkFound(v)!).find((e) => e.tag === 'h1')!
+  const r = document.querySelector('.area')!.getBoundingClientRect()
+  const seen: unknown[] = []
+  addEventListener('pointerdown', (e) => seen.push([e.detail, e.clientX, e.clientY]), true)
+  const moved = await new Promise<PointerEvent>((done) => addEventListener('pointermove', done, { once: true, capture: true }))
+  const k = navigator.userAgent.includes('Windows') ? devicePixelRatio : 1
+  const at = (x: number, y: number) => [Math.round((x + moved.screenX - moved.clientX) * k), Math.round((y + moved.screenY - moved.clientY) * k)]
+  await api.done({ ...base, maal: at(r.left + 30 + h1.rect.x + 40, r.top + 60 + h1.rect.y + h1.rect.h / 2), tomt: at(r.left + 12, r.top + 12) }, false)
+  const marks: string[] = []
+  let writer = ''
+  for (let i = 0; i < 200; i++) {
+    await wait(100)
+    const mark = document.querySelector<HTMLElement>('.area > .mark:not([hidden]) b')?.textContent
+    if (mark && marks.at(-1) !== mark) marks.push(mark)
+    const field = document.querySelector<HTMLTextAreaElement>('.writer')
+    if (field) writer = `${field.value}|${document.activeElement === field}`
+    if ((await api.code(file)).text.includes('<h1>Rettet</h1>')) return { ...base, faerdig: true, rettet: true, mærker: marks, hændelser: seen }
+  }
+  return { ...base, faerdig: true, rettet: false, felt: writer, mærker: marks, hændelser: seen, kode: (await api.code(file)).text }
+}
+
 export async function runTests(kind: string, root: Root, project: Info, recovered: boolean) {
   const { screens } = project
   const app = (first: Info, recovered = false) => root.render(<Workspace first={first} recovered={recovered} onClose={() => {}} />)
@@ -273,6 +309,7 @@ export async function runTests(kind: string, root: Root, project: Info, recovere
       return void (await api.done({ ...base, reports }))
     }
     if (kind === 'arbejde') return void (await api.done({ ...base, ...(await work(app, project)) }))
+    if (kind === 'klik') return void (await api.done(await realMouse(app, base)))
     if (kind === 'ond') return void (await api.done({ ...base, ...(await hostile()) }))
     if (kind === 'frys') {
       const first = 'skaerme/budget-01.html'

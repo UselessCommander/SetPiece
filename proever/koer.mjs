@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { mouse } from './mus.mjs'
 import { sharpness } from './skarphed.mjs'
 
 const windows = process.platform === 'win32'
@@ -19,7 +20,9 @@ function photo(path) {
 }
 
 /** Venter på en færdig rapport. `ready` afgør, hvornår den er det. */
-async function run(kind, seconds, ready, picture) {
+async function run(kind, seconds, ready, picture, during) {
+  // KUN=klik kører kun den ene prøve.
+  if (process.env.KUN && process.env.KUN !== kind) return null
   const path = join(out, `${kind}.json`)
   rmSync(path, { force: true })
   const child = spawn(app, { env: { ...process.env, SETPIECE_PROEVE: kind, SETPIECE_RAPPORT: path }, stdio: ['ignore', 'inherit', 'inherit'] })
@@ -28,6 +31,7 @@ async function run(kind, seconds, ready, picture) {
   for (let i = 0; i < seconds * 2 && !report; i++) {
     await sleep(500)
     const now = read(path)
+    if (during) await during(now, i)
     if (now && (ready(now) || now.fejl)) report = now
   }
   if (picture && report) {
@@ -53,6 +57,23 @@ const freeze = await run('frys', 90, (r) => r.outcome)
 want(freeze?.saved && freeze?.undo && !freeze?.silent?.length, `Frossen skærm: ${JSON.stringify(freeze)}`)
 const use = await run('arbejde', 90, (r) => r.steps)
 want(use?.wrong?.length === 0, `Brugerfladen: ${JSON.stringify(use?.wrong ?? use)}`)
+// Rigtig mus og rigtigt tastatur: klik, dobbeltklik ind i overskriften, dobbeltklik igen, skriv.
+let clicked = false
+const real = await run('klik', 60, (r) => r.faerdig, true, async (now, i) => {
+  try {
+    if (!now?.maal) return mouse.move(500 + (i % 5) * 7, 400)
+    if (clicked) return
+    clicked = true
+    mouse.click(...now.tomt, 1)
+    await sleep(1000)
+    mouse.click(...now.maal, 2)
+    await sleep(1200)
+    mouse.click(...now.maal, 2)
+    await sleep(1200)
+    mouse.type('Rettet')
+  } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
+})
+want(real?.rettet, `Dobbeltklik og skriv: ${JSON.stringify(real)}`)
 const code = await run('kode', 480, (r) => r.reports)
 want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
 const box = await run('ramme', 40, (r) => 'passer' in r)
