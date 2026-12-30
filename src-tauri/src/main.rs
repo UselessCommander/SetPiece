@@ -270,6 +270,13 @@ fn test_done(app: AppHandle, state: State<AppState>, report: String, close: bool
     Ok(())
 }
 
+/// Brugerfladen lever, men skærmene er frosset og kommer ikke igen.
+#[tauri::command]
+fn replace_window(app: AppHandle) {
+    // Et nyt vindue må ikke laves på den tråd, der svarer det gamle.
+    std::thread::spawn(move || guard::replace_window(&app));
+}
+
 /// Er skærmens kode nået herind, er isoleringen brudt. Bruges af den ondsindede testside.
 #[tauri::command]
 fn canary() -> String {
@@ -290,7 +297,7 @@ fn main() {
             std::thread::spawn(move || responder.respond(protocol::respond(&app.state::<AppState>(), &request)));
         })
         .invoke_handler(tauri::generate_handler![
-            start, screen_url, screen_closed, edit_text, rule_info, edit_rule, edit_element, step, line_of_element, paste_screen, save_layout, pulse, test_done, canary
+            start, screen_url, screen_closed, edit_text, rule_info, edit_rule, edit_element, step, line_of_element, paste_screen, save_layout, pulse, replace_window, test_done, canary
         ])
         .setup(|app| {
             guard::open_window(app.handle())?;

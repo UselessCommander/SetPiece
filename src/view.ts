@@ -6,7 +6,9 @@ export type View = { x: number; y: number; z: number }
 export const canvas = {
   move: (_: View) => {},
   /** Mens der zoomes, strækkes det færdige billede. Når der er ro, tegnes alt skarpt igen. */
-  stretch: true,
+  stretch: false,
+  /** Skærme uden for vinduet bliver ikke tegnet. */
+  cull: true,
 }
 const [SMALLEST, LARGEST] = [0.02, 8]
 export const clampZoom = (z: number) => Math.min(LARGEST, Math.max(SMALLEST, z))

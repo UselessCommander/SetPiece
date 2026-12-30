@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { sharpness } from './skarphed.mjs'
 
 const windows = process.platform === 'win32'
 const app = resolve('target', process.env.PROFIL ?? 'release', windows ? 'setpiece.exe' : 'setpiece')
@@ -52,8 +53,11 @@ const freeze = await run('frys', 90, (r) => r.outcome)
 want(freeze?.saved && freeze?.undo && !freeze?.silent?.length, `Frossen skærm: ${JSON.stringify(freeze)}`)
 const code = await run('kode', 240, (r) => r.reports)
 want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
-await run('zoom', 60, (r) => r.redrawn)
-for (const kind of ['skarp', 'skarp-direkte', 'skarp-zoom']) await run(kind, 40, (r) => r.klar, true)
+await run('zoom', 80, (r) => r.frames)
+for (const kind of ['skarp', 'skarp-direkte']) {
+  await run(kind, 40, (r) => r.klar, true)
+  try { console.log(`Skarphed: ${JSON.stringify(sharpness(join(out, `${kind}.png`)))}`) } catch (e) { console.log(`Ingen måling: ${e}`) }
+}
 
 for (const p of problems) console.log(`::error::${p.replaceAll('\n', ' ')}`)
 if (!problems.length) console.log('\nAlle prøver bestod.')

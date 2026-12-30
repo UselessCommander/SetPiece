@@ -18,5 +18,6 @@ export const api = {
   paste: (text: string) => invoke<string>('paste_screen', { text }),
   save: (screens: Placed[]) => invoke('save_layout', { screens }),
   pulse: () => invoke('pulse'),
+  replaceWindow: () => invoke('replace_window'),
   done: (report: unknown, close = true) => invoke('test_done', { report: JSON.stringify(report, null, 1), close }),
 }

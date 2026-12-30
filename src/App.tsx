@@ -24,6 +24,7 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const mark = useRef<HTMLDivElement>(null)
   const view = useRef<View>({ x: 0, y: 0, z: 1 })
   const windows = useRef(new Map<string, Window>())
+  const replacing = useRef(false)
   const latest = useRef({ screens, selected })
   latest.current = { screens, selected }
 
@@ -45,6 +46,16 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
     view.current = next
     if (world.current) world.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.z})`
     world.current?.style.setProperty('--z', String(next.z))
+    if (canvas.cull && world.current) {
+      const r = area.current!
+      const shown = world.current.querySelectorAll<HTMLElement>('.screen')
+      latest.current.screens.forEach((s, i) => {
+        const [left, top] = [next.x + s.x * next.z, next.y + s.y * next.z]
+        const inside = left < r.clientWidth && top < r.clientHeight && left + s.bredde * next.z > 0 && top + s.hoejde * next.z > 0
+        const visibility = inside ? '' : 'hidden'
+        if (shown[i] && shown[i].style.visibility !== visibility) shown[i].style.visibility = visibility
+      })
+    }
     if (world.current && canvas.stretch) world.current.style.willChange = 'transform'
     drawMark()
     clearTimeout(settled.current)
@@ -65,7 +76,7 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
       e.preventDefault()
       const r = el.getBoundingClientRect()
       const unit = e.deltaMode === 1 ? 16 : 1
-      if (e.ctrlKey || e.metaKey) move(zoomAt(view.current, e.clientX - r.left, e.clientY - r.top, Math.exp(-Math.max(-60, Math.min(60, e.deltaY * unit)) * 0.01)))
+      if (e.ctrlKey || e.metaKey) move(zoomAt(view.current, e.clientX - r.left, e.clientY - r.top, Math.exp(-Math.max(-24, Math.min(24, e.deltaY * unit)) * 0.01)))
       else move({ ...view.current, x: view.current.x - (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit, y: view.current.y - (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * unit })
     }
     // Safaris motor sender knib på trackpad som egne hændelser.
@@ -139,6 +150,11 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const onStuck = useCallback((file: string) => {
     setOff((old) => new Set([...old, file]))
     setMessage(`${file} svarede ikke, så JS er slået fra på den.`)
+    // Deler skærmen proces med en løkke, kommer den ikke igen af sig selv. Så skal vinduet skiftes ud.
+    setTimeout(() => {
+      const frame = [...document.querySelectorAll<HTMLElement>('.screen')].find((el) => el.dataset.file === file)?.querySelector<HTMLIFrameElement>('iframe:last-of-type')
+      ask(frame?.contentWindow, 'ping', {}, 4000).catch(() => { if (!replacing.current) { replacing.current = true; void api.replaceWindow() } })
+    }, 4000)
   }, [])
 
   useEffect(() => {

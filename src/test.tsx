@@ -158,22 +158,22 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       page.remove()
       const loop = { fil: 'skaerme/loekke.html', x: 0, y: -1000, bredde: 390, hoejde: 844 }
       root.render(<App first={[...screens, loop]} recovered={false} folder={folder} />)
-      // Når vi hertil, fryser skærmen alene. Så skal appen selv slå dens JS fra.
-      for (let i = 0; i < 60; i++) {
-        await wait(500)
-        if (document.querySelector('.message')?.textContent?.includes('loekke.html svarede ikke')) {
-          await wait(1500)
-          const alive = await Promise.all([...document.querySelectorAll<HTMLElement>('.screen')].map(async (el) => {
-            const frame = el.querySelector('iframe')
-            return ask(frame?.contentWindow, 'ping', {}, 3000).then(() => '', () => el.dataset.file!)
-          }))
-          const again = new Loose(first, false)
-          await again.load()
-          const saved = (await again.snapshot()).some((x) => x.includes('Reddet'))
-          return void (await api.done({ ...base, outcome: 'kun skærmen frøs', saved, undo: !!(await api.step(true)), silent: alive.filter(Boolean) }))
-        }
+      // Når vi hertil, fryser skærmen alene. Så skal appen slå dens JS fra, og alle skærme skal svare igen.
+      let silent: string[] = []
+      for (let i = 0; i < 40; i++) {
+        await wait(1000)
+        if (![...document.querySelectorAll('.name')].some((el) => el.textContent?.includes('loekke.html') && el.textContent.includes('JS fra'))) continue
+        const answers = [...document.querySelectorAll<HTMLElement>('.screen')].map((el) =>
+          ask(el.querySelector<HTMLIFrameElement>('iframe:last-of-type')?.contentWindow, 'ping', {}, 3000).then(() => '', () => el.dataset.file!))
+        silent = (await Promise.all(answers)).filter(Boolean)
+        if (silent.length) continue
+        const off = [...document.querySelectorAll('.name')].filter((el) => el.textContent?.includes('JS fra')).length
+        const again = new Loose(first, false)
+        await again.load()
+        const saved = (await again.snapshot()).some((x) => x.includes('Reddet'))
+        return void (await api.done({ ...base, outcome: 'kun skærmen frøs', saved, undo: !!(await api.step(true)), jsOff: off }))
       }
-      return void (await api.done({ ...base, outcome: 'ingen opdagede løkken', saved: false }))
+      return void (await api.done({ ...base, outcome: 'skærmene kom ikke igen', saved: false, silent }))
     }
     if (kind === 'zoom' || kind.startsWith('skarp')) {
       root.render(<App first={screens} recovered={false} folder={folder} />)
@@ -181,11 +181,21 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       const area = document.querySelector('.area')!.getBoundingClientRect()
       const start = fit(screens, area.width, area.height)
       if (kind === 'zoom') {
-        const measure = () => measureZoom(canvas.move, start, area.width, area.height)
-        const stretched = await measure()
+        const frames: Record<string, unknown> = {}
+        const measure = async (name: string) => { await wait(600); frames[name] = await measureZoom(canvas.move, start, area.width, area.height, 5) }
+        const all = document.querySelectorAll<HTMLElement>('.screen')
+        await measure('normal')
+        canvas.cull = false
+        all.forEach((el) => (el.style.visibility = ''))
+        await measure('ogUsynlige')
+        canvas.stretch = true
+        await measure('strakt')
         canvas.stretch = false
-        await wait(500)
-        return void (await api.done({ ...base, screens: screens.length, area: [area.width, area.height], stretched, redrawn: await measure() }))
+        all.forEach((el, i) => { if (i > 4) el.style.display = 'none' })
+        await measure('kunFem')
+        all.forEach((el) => (el.style.display = 'none'))
+        await measure('tomt')
+        return void (await api.done({ ...base, screens: screens.length, area: [area.width, area.height], frames }))
       }
       canvas.stretch = kind === 'skarp'
       // Zoomer ind på en skærm, som en bruger ville. Billedet bliver taget udefra bagefter.

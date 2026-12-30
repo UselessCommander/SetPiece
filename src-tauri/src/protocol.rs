@@ -65,6 +65,8 @@ pub fn respond(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>
             let first = format!("{policy}<script nonce=\"{nonce}\">{BRIDGE}</script>");
             let body = serve::page(project.text(file).ok()?, file, &first).into_bytes();
             let mut response = base().header(header::CONTENT_TYPE, "text/html; charset=utf-8");
+            // Et ekstra lag: Skærmen kan ikke engang spørge appen. Tauri afviser den også selv på dens oprindelse.
+            response = response.header(header::CONTENT_SECURITY_POLICY, "connect-src https: wss: data: blob: skaerm: http://skaerm.localhost");
             if !view.js {
                 response = response.header(header::CONTENT_SECURITY_POLICY, format!("script-src 'nonce-{nonce}'"));
             }
