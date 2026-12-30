@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Appens egne vinduer. Skærme kører i isolerede iframes uden adgang.",
+  "windows": ["main-*"],
+  "permissions": ["core:default"]
+}

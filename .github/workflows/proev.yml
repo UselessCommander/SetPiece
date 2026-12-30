@@ -1,0 +1,45 @@
+name: Prøv
+# Kører prøverne fra fase 0 i den rigtige app på Mac og Windows og gemmer en app, der kan hentes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'claude/**']
+permissions:
+  contents: read
+concurrency:
+  group: proev-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proev:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: cargo test --release -p kode
+      - run: npx tauri build --bundles ${{ runner.os == 'macOS' && 'dmg' || 'nsis' }}
+      - name: Prøver i appen
+        run: node proever/koer.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rapport-${{ matrix.os }}
+          path: rapport/*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SetPiece-${{ matrix.os }}
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*.exe
+          if-no-files-found: error

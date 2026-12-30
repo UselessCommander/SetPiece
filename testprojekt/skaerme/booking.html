@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blåbær & Brød – Book bord</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .hero-gradient { background: linear-gradient(135deg, #7c2d12 0%, #ea580c 100%); }
+        /* kort – husk hover! */
+        .menu-card{transition:all .3s ease;border-radius:16px;background:#fff7ed;color:#431407}
+        .menu-card:hover { transform: translateY(-4px); color: #9a3412; }
+        .price { color: #ea580c; font-weight: 800 }
+    </style>
+</head>
+<body class="bg-orange-50 text-stone-800">
+    <!-- Navigation -->
+    <nav class="fixed top-0 w-full bg-white/80 backdrop-blur-md z-50" style="position:fixed;top:0;left:0;right:0;background:rgba(255,255,255,.9);padding:14px 20px">
+        <div class="max-w-6xl mx-auto px-6 py-4 flex justify-between items-center">
+            <a href="#" class="text-2xl font-extrabold">Blåbær &amp; Brød 🥐</a>
+            <ul class="hidden md:flex space-x-8">
+                <li><a href="#menu">Menu</a>
+                <li><a href="#om">Om os</a>
+                <li><a href="kontakt.html">Kontakt</a>
+            </ul>
+        </div>
+    </nav>
+
+    <header class="hero-gradient text-white pt-32 pb-20 px-6" style="padding:110px 20px 60px;color:white">
+        <h1 class="text-5xl font-extrabold mb-4">Frisk morgenmad<br>hver dag fra kl. 7</h1>
+        <p class="text-xl opacity-90">Surdej, smør &amp; hjemmelavet marmelade på Nørrebro.
+        <p>Børn under 3 år spiser gratis&nbsp;– &quot;altid&quot;.
+        <button id="book" onclick="bookTable()" class="mt-8 bg-white text-orange-700 px-8 py-3 rounded-full font-semibold">Book et bord →</button>
+    </header>
+
+    <section id="menu" class="max-w-6xl mx-auto py-16 px-6">
+        <h2 class="text-3xl font-bold mb-8">Vores favoritter</h2>
+        <div class="grid md:grid-cols-3 gap-6">
+            <div class="menu-card p-6"><h3>Æbleskiver</h3><p>Med flormelis og solbærsyltetøj</p><span class="price">65 kr.</span></div>
+            <div class="menu-card p-6"><h3>Rugbrødsbolle</h3><p>Smør &lt;3 og ost</p><span class="price">38 kr.</span></div>
+            <div class="menu-card p-6"><h3>Grød 🥣</h3><p>Havre, <b>æble <i>og</b> kanel</i> på toppen</p><span class="price">52 kr.</span></div>
+        </div>
+    </section>
+    <table class="w-full"><tr><td>Man–fre<td>07–15<tr><td>Lør–søn<td>08–16</table>
+    <footer class="bg-stone-900 text-stone-400 py-8 text-center">© 2026 Blåbær &amp; Brød. Alle rettigheder forbeholdes.</footer>
+
+    <script>
+        function bookTable() {
+            const el = document.createElement('div');
+            el.textContent = "Tak! Vi ses </3";
+            document.body.appendChild(el);
+        }
+    </script>
+</body>
+</html>

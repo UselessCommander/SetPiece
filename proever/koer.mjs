@@ -1,0 +1,60 @@
+// Kører prøverne i den byggede app, skriver resultaterne ud og fejler, hvis noget ikke holder.
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+const windows = process.platform === 'win32'
+const app = resolve('target', process.env.PROFIL ?? 'release', windows ? 'setpiece.exe' : 'setpiece')
+const out = resolve('rapport')
+mkdirSync(out, { recursive: true })
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const read = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null } }
+
+function photo(path) {
+  if (process.platform === 'darwin') execFileSync('screencapture', ['-x', path])
+  else if (windows) {
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save('${path}')`])
+  } else execFileSync('import', ['-window', 'root', path])
+}
+
+/** Venter på en færdig rapport. `ready` afgør, hvornår den er det. */
+async function run(kind, seconds, ready, picture) {
+  const path = join(out, `${kind}.json`)
+  rmSync(path, { force: true })
+  const child = spawn(app, { env: { ...process.env, SETPIECE_PROEVE: kind, SETPIECE_RAPPORT: path }, stdio: ['ignore', 'inherit', 'inherit'] })
+  const gone = new Promise((r) => child.on('exit', r))
+  let report = null
+  for (let i = 0; i < seconds * 2 && !report; i++) {
+    await sleep(500)
+    const now = read(path)
+    if (now && (ready(now) || now.fejl)) report = now
+  }
+  if (picture && report) {
+    await sleep(1000)
+    try { photo(join(out, `${kind}.png`)) } catch (e) { console.log(`Intet billede: ${e}`) }
+  }
+  if (child.exitCode === null) {
+    await Promise.race([gone, sleep(3000)])
+    child.kill()
+  }
+  await Promise.race([gone, sleep(3000)])
+  console.log(`\n===== ${kind} =====\n${JSON.stringify(report ?? { fejl: 'Ingen rapport', delvis: read(path) }, null, 1)}`)
+  return report
+}
+
+if (!existsSync(app)) throw new Error(`Mangler ${app}`)
+const problems = []
+const want = (ok, text) => { if (!ok) problems.push(text) }
+
+const hostile = await run('ond', 60, (r) => r.escaped)
+want(hostile?.escaped?.length === 0, `Isolering: ${hostile?.escaped?.join(', ') ?? hostile?.fejl ?? 'ingen rapport'}`)
+const freeze = await run('frys', 90, (r) => r.outcome)
+want(freeze?.saved && freeze?.undo && !freeze?.silent?.length, `Frossen skærm: ${JSON.stringify(freeze)}`)
+const code = await run('kode', 240, (r) => r.reports)
+want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
+await run('zoom', 60, (r) => r.redrawn)
+for (const kind of ['skarp', 'skarp-direkte', 'skarp-zoom']) await run(kind, 40, (r) => r.klar, true)
+
+for (const p of problems) console.log(`::error::${p.replaceAll('\n', ' ')}`)
+if (!problems.length) console.log('\nAlle prøver bestod.')
+process.exitCode = problems.length ? 1 : 0

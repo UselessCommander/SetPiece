@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Værkstedet — Kontakt</title>
+<link rel="stylesheet" href="../tokens.css">
+<style>
+  :root {
+    --ink: #1a1613;
+    --paper: #faf6f0;
+    --accent: #c4501b; /* brændt orange */
+    --radius: 4px;
+  }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Fraunces", Georgia, serif;
+  }
+
+  .wrap { max-width: 960px; margin: 0 auto; padding: clamp(1.5rem, 5vw, 4rem); }
+
+  .eyebrow {
+    font: 600 0.75rem/1 ui-monospace, monospace;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+
+  h1 { font-size: clamp(2.2rem, 7vw, 4.5rem); line-height: 1.02; margin: .4em 0; }
+  h1 em { color: var(--accent); font-style: italic; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1.5rem; }
+
+  .felt {
+    background: var(--flade);
+    border-radius: var(--radius);
+    padding: 1.25rem;
+
+    & h3 { margin-top: 0; color: #57432f; }
+    &:hover { background: #fff; }
+  }
+
+  @layer knapper { .knap { color: blue; } }
+  .knap { display: inline-block; background: var(--accent); color: #fffaf3; padding: .8em 1.4em; border-radius: 99px; text-decoration: none; }
+
+  @media (prefers-color-scheme: dark) {
+    .aldrig-brugt { color: #eee; }
+  }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <p class="eyebrow">Kontakt os</p>
+  <h1>Kom forbi <em>værkstedet</em>, når døren står åben.</h1>
+  <p>Vi reparerer stole, borde og alt det, din farmor aldrig ville smide ud. Skriv, ring eller bank på.</p>
+
+  <div class="grid">
+    <article class="felt">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"><title>Kort</title><path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+      <h3>Adresse</h3>
+      <p>Gl. Kongevej 12, st. tv.<br>1610 København V</p>
+    </article>
+    <article class="felt">
+      <h3>Åbningstider</h3>
+      <p>Tirsdag&ndash;fredag: 10&ndash;17<br>Lørdag: 10&ndash;14</p>
+    </article>
+    <article class="felt" style="background: #efe3d0; ">
+      <h3>Telefon</h3>
+      <p>+45 12 34 56 78 <small>(ikke om mandagen 🙃)</small></p>
+    </article>
+  </div>
+
+  <p style='margin-top: 2rem'><a class="knap" href="booking.html">Skriv til os</a></p>
+</main>
+<script>
+  document.querySelectorAll('.felt').forEach((el, i) => { el.style.setProperty('--i', i) })
+</script>
+</body>
+</html>

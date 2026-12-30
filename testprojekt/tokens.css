@@ -1,0 +1,6 @@
+/* Fælles farver */
+:root {
+  --flade: #f1e8da;
+  --afstand: 16px;
+}
+small { color: #8a7a68; }

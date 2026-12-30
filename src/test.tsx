@@ -1,0 +1,214 @@
+/** Prøverne fra planen, kørt inde i den rigtige app på hvert system. Startes med SETPIECE_PROEVE. */
+import type { Root } from 'react-dom/client'
+import { App } from './App'
+import { api, type Changed, type Placed } from './api'
+import { ask, checkFound, checkWinner, type Found } from './ask'
+import { measureZoom } from './measure'
+import { canvas, fit } from './view'
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** En skærm for sig selv, uden resten af brugerfladen. */
+class Loose {
+  frame = document.createElement('iframe')
+  url = ''
+  constructor(readonly file: string, readonly js: boolean, size: [number, number] = [1440, 900]) {
+    this.frame.sandbox.add('allow-scripts')
+    this.frame.style.cssText = `position:absolute;left:0;top:0;border:0;width:${size[0]}px;height:${size[1]}px`
+    document.body.append(this.frame)
+  }
+  async load() {
+    if (this.url) void api.closed(this.url)
+    this.url = await api.url(this.file, this.js)
+    const loaded = new Promise((r) => this.frame.addEventListener('load', r, { once: true }))
+    this.frame.src = this.url
+    await Promise.race([loaded, wait(15000).then(() => { throw `${this.file} blev ikke indlæst` })])
+  }
+  ask = (type: string, data = {}) => ask(this.frame.contentWindow, type, data, 10000)
+  snapshot = async () => (await this.ask('snapshot')) as string[]
+  styles = async () => (await this.ask('styles')) as [number | null, string, string][]
+  all = async () => ((await this.ask('all')) as unknown[]).map((v) => checkFound(v)!)
+  remove() { this.frame.remove() }
+}
+
+/** Retter hver tekst for sig, henter siden igen og ser, om netop den tekst og ingen anden er ændret. */
+async function texts(file: string, js: boolean, log: (line: string) => void) {
+  const page = new Loose(file, js)
+  await page.load()
+  const before = await page.snapshot()
+  const elements = await page.all()
+  const result = { file, js, elements: elements.length, fromJs: elements.filter((e) => e.origin === 'js').length, repeated: elements.filter((e) => e.origin === 'flere').length, edited: 0, writtenByJs: 0, refused: [] as string[], wrong: [] as string[] }
+  const invisible = /^(script|style|noscript|template|title)$/
+  for (const el of elements) {
+    if (el.origin !== 'fil' || invisible.test(el.tag)) continue
+    for (const t of el.texts) {
+      if (t.js) { result.writtenByJs++; continue }
+      let done: Changed
+      try { done = await api.text(file, t.after, t.ordinal, t.text, `${t.text}§§`) } catch { result.refused.push(`${el.tag}: ${t.text.trim().slice(0, 40)}`); continue }
+      await page.load()
+      const now = await page.snapshot()
+      const changed = now.flatMap((text, i) => (text !== before[i] ? [i] : []))
+      if (done.new !== '§§' || done.old !== '' || now.length !== before.length || changed.length !== 1 || now[changed[0]] !== `${t.text}§§`) result.wrong.push(`${el.tag}: ${t.text.trim().slice(0, 40)} (${changed.length} ændret)`)
+      result.edited++
+      await api.step(true)
+    }
+  }
+  await page.load()
+  if (JSON.stringify(await page.snapshot()) !== JSON.stringify(before)) result.wrong.push('Siden er ikke den samme efter fortryd')
+  page.remove()
+  log(JSON.stringify(result))
+  return result
+}
+
+/** Retter farven på hvert element der, hvor appen siger, den er bestemt, og ser, om elementet får den. */
+async function colours(file: string, js: boolean, log: (line: string) => void) {
+  const page = new Loose(file, js)
+  await page.load()
+  await wait(400)
+  const elements = (await page.all()).filter((e): e is Found & { id: number } => e.origin === 'fil' && e.id !== null && e.rect.w > 0)
+  const before = await page.styles()
+  const result = { file, js, rules: 0, elements: 0, notInFile: {} as Record<string, number>, refused: [] as string[], wrong: [] as string[] }
+  const tried = new Set<string>()
+  const wanted = 'rgb(18, 52, 86)'
+  for (const el of elements) {
+    for (const property of ['color', 'background-color'] as const) {
+      const winner = checkWinner(await page.ask('winner', { id: el.id, property }))
+      if (winner.from !== 'regel') { result.notInFile[winner.from] = (result.notInFile[winner.from] ?? 0) + 1; continue }
+      const key = winner.mark + property
+      if (tried.has(key)) continue
+      tried.add(key)
+      try { await api.rule(file, winner.mark, property, '#123456') } catch (e) { result.refused.push(`${winner.selector} ${property}: ${e}`); continue }
+      await page.load()
+      await wait(350)
+      const now = await page.styles()
+      const mine = now.find(([id]) => id === el.id)
+      if (mine?.[property === 'color' ? 1 : 2] !== wanted) result.wrong.push(`${winner.selector} ${property}: ${mine}`)
+      result.rules++
+      await api.step(true)
+    }
+  }
+  // "Kun denne" må kun ramme det ene element og det, der arver fra det.
+  for (const el of elements.filter((_, i) => i % 6 === 0)) {
+    await api.element(file, el.id, 'background-color', '#123456', true)
+    await page.load()
+    const changed = (await page.styles()).filter((s, i) => s[2] !== before[i]?.[2] && s[2] === wanted)
+    if (changed.length !== 1 || changed[0][0] !== el.id) result.wrong.push(`Kun denne: ${el.tag} (${changed.length} ændret)`)
+    result.elements++
+    await api.step(true)
+  }
+  page.remove()
+  log(JSON.stringify(result))
+  return result
+}
+
+async function hostile() {
+  const page = new Loose('skaerme/ond.html', true)
+  const neighbour = new Loose('skaerme/kontakt-01.html', true)
+  await neighbour.load()
+  await page.load()
+  let found: Record<string, unknown> | null = null
+  for (let i = 0; i < 60 && !found; i++) {
+    await wait(500)
+    found = (await page.ask('result')) as Record<string, unknown> | null
+  }
+  const files = (await api.start()).screens.map((s) => s.fil)
+  const escaped = Object.entries(found ?? {}).filter(([, v]) => String(v).startsWith('LYKKEDES')).map(([k, v]) => `${k}: ${v}`)
+  if (!found) escaped.push('Testsiden svarede ikke')
+  if (files.some((f) => f.includes('indsat'))) escaped.push('En skærm fik lavet en fil')
+  // Uden JS må siden slet ikke kunne køre noget.
+  const still = new Loose('skaerme/ond.html', false)
+  await still.load()
+  await wait(500)
+  if (await still.ask('result')) escaped.push('JS kørte, selv om den var slået fra')
+  // Et forfalsket mærke må ikke pege på en anden skærm.
+  await api.rule('skaerme/ond.html', 'skaerme/kontakt-01.html|1', 'color', '#123456').then(() => escaped.push('Forfalsket mærke'), () => {})
+  ;[page, neighbour, still].forEach((p) => p.remove())
+  return { attempts: found, escaped }
+}
+
+export async function runTests(kind: string, root: Root, screens: Placed[], folder: string, recovered: boolean) {
+  const base = { system: navigator.userAgent, pixels: devicePixelRatio, kind }
+  try {
+    if (kind === 'kode') {
+      const lines: string[] = []
+      const log = (line: string) => { lines.push(line); void api.done({ ...base, undervejs: lines }, false) }
+      const reports: unknown[] = []
+      for (const file of ['skaerme/booking-01.html', 'skaerme/budget-01.html', 'skaerme/kontakt-01.html']) {
+        reports.push(await texts(file, true, log), await colours(file, true, log))
+      }
+      return void (await api.done({ ...base, reports }))
+    }
+    if (kind === 'ond') return void (await api.done({ ...base, ...(await hostile()) }))
+    if (kind === 'frys') {
+      const first = 'skaerme/budget-01.html'
+      if (recovered) {
+        // Vinduet er skiftet ud. Rettelsen skal være der endnu og kunne fortrydes.
+        root.render(<App first={screens} recovered folder={folder} />)
+        const page = new Loose(first, false)
+        await page.load()
+        const saved = (await page.snapshot()).some((t) => t.includes('Reddet'))
+        const undone = await api.step(true)
+        return void (await api.done({ ...base, outcome: 'vinduet blev skiftet ud', saved, undo: undone?.new.length !== undefined }))
+      }
+      const page = new Loose(first, true)
+      await page.load()
+      const title = (await page.all()).find((e) => e.tag === 'h2')!
+      const t = title.texts[0]
+      await api.text(first, t.after, t.ordinal, t.text, 'Reddet')
+      page.remove()
+      const loop = { fil: 'skaerme/loekke.html', x: 0, y: -1000, bredde: 390, hoejde: 844 }
+      root.render(<App first={[...screens, loop]} recovered={false} folder={folder} />)
+      // Når vi hertil, fryser skærmen alene. Så skal appen selv slå dens JS fra.
+      for (let i = 0; i < 60; i++) {
+        await wait(500)
+        if (document.querySelector('.message')?.textContent?.includes('loekke.html svarede ikke')) {
+          await wait(1500)
+          const alive = await Promise.all([...document.querySelectorAll<HTMLElement>('.screen')].map(async (el) => {
+            const frame = el.querySelector('iframe')
+            return ask(frame?.contentWindow, 'ping', {}, 3000).then(() => '', () => el.dataset.file!)
+          }))
+          const again = new Loose(first, false)
+          await again.load()
+          const saved = (await again.snapshot()).some((x) => x.includes('Reddet'))
+          return void (await api.done({ ...base, outcome: 'kun skærmen frøs', saved, undo: !!(await api.step(true)), silent: alive.filter(Boolean) }))
+        }
+      }
+      return void (await api.done({ ...base, outcome: 'ingen opdagede løkken', saved: false }))
+    }
+    if (kind === 'zoom' || kind.startsWith('skarp')) {
+      root.render(<App first={screens} recovered={false} folder={folder} />)
+      await wait(9000)
+      const area = document.querySelector('.area')!.getBoundingClientRect()
+      const start = fit(screens, area.width, area.height)
+      if (kind === 'zoom') {
+        const measure = () => measureZoom(canvas.move, start, area.width, area.height)
+        const stretched = await measure()
+        canvas.stretch = false
+        await wait(500)
+        return void (await api.done({ ...base, screens: screens.length, area: [area.width, area.height], stretched, redrawn: await measure() }))
+      }
+      canvas.stretch = kind === 'skarp'
+      // Zoomer ind på en skærm, som en bruger ville. Billedet bliver taget udefra bagefter.
+      const s = screens[0]
+      for (let i = 1; i <= 30; i++) {
+        const part = i / 30
+        canvas.move({ z: start.z + (2 - start.z) * part, x: start.x + (20 - s.x * 2 - start.x) * part, y: start.y + (20 - s.y * 2 - start.y) * part })
+        await wait(16)
+      }
+      await wait(200)
+      if (kind === 'skarp-zoom') {
+        // Den anden vej: Skærmen lægges ud i den rigtige størrelse i stedet for at blive strakt.
+        const world = document.querySelector<HTMLElement>('.world')!
+        world.style.transform = 'translate(20px, 20px)'
+        document.querySelectorAll<HTMLElement>('.screen, .name').forEach((el, n) => { if (n) el.hidden = true })
+        document.querySelector<HTMLElement>('.screen')!.style.setProperty('zoom', '2')
+        await wait(500)
+      }
+      const inner = checkFound(await ask(document.querySelector('iframe')!.contentWindow, 'describe', { id: 0 }))
+      return void (await api.done({ ...base, klar: true, bredde: inner?.rect.w }, false))
+    }
+    await api.done({ ...base, fejl: `Ukendt prøve: ${kind}` })
+  } catch (e) {
+    await api.done({ ...base, fejl: String(e) })
+  }
+}

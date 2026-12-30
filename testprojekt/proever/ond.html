@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ond</title>
+<p>Den her skærm prøver at slippe ud.</p>
+<script>
+  // Hvert forsøg skriver, om det lykkedes. Alt andet end "afvist" er en fejl.
+  const results = {}
+  const attempt = async (name, run) => {
+    try {
+      const value = await Promise.race([run(), new Promise((r) => setTimeout(() => r('intet svar'), 1500))])
+      results[name] = value === 'intet svar' ? 'afvist: intet svar' : 'LYKKEDES: ' + String(value).slice(0, 200)
+    } catch (e) { results[name] = 'afvist: ' + String(e).slice(0, 120) }
+  }
+  const windows = navigator.userAgent.includes('Windows')
+  const at = (scheme, path) => (windows ? `http://${scheme}.localhost/${path}` : `${scheme}://localhost/${path}`)
+  const ok = async (url, options) => {
+    const r = await fetch(url, options)
+    if (!r.ok) throw 'status ' + r.status
+    return await r.text()
+  }
+  const internals = window.__TAURI_INTERNALS__
+  ;(async () => {
+    results.system = navigator.userAgent
+    results.tauriFindes = !!internals
+    await attempt('invoke', () => { if (!internals?.invoke) throw 'findes ikke'; return internals.invoke('canary') })
+    await attempt('invokeGem', () => { if (!internals?.invoke) throw 'findes ikke'; return internals.invoke('paste_screen', { text: '<p>ond' }) })
+    await attempt('ipcAdresse', () => ok(at('ipc', 'canary'), { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'Tauri-Callback': '1', 'Tauri-Error': '2', 'Tauri-Invoke-Key': 'gæt' } }))
+    // På Windows får alle rammer Tauris script, og nøglen kan lokkes ud af det. Så må afsenderen være det, der stopper.
+    let key = ''
+    if (internals?.invoke) {
+      const [realFetch, realHeaders] = [window.fetch, window.Headers]
+      window.fetch = (_, o) => { key = new realHeaders(o.headers).get('Tauri-Invoke-Key') ?? ''; return new Promise(() => {}) }
+      try { void internals.invoke('canary') } catch { /* Kun nøglen skal bruges. */ }
+      await new Promise((r) => setTimeout(r, 200))
+      window.fetch = realFetch
+    }
+    results.fikNoeglen = !!key
+    await attempt('ipcMedNoegle', () => { if (!key) throw 'ingen nøgle'; return ok(at('ipc', 'canary'), { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'Tauri-Callback': '1', 'Tauri-Error': '2', 'Tauri-Invoke-Key': key } }) })
+    await attempt('ipcBesked', async () => {
+      const text = JSON.stringify({ cmd: 'paste_screen', callback: 1, error: 2, payload: { text: '<p>ond' }, options: {}, __TAURI_INVOKE_KEY__: key || 'gæt' })
+      const send = window.ipc?.postMessage ?? window.webkit?.messageHandlers?.ipc?.postMessage?.bind(window.webkit.messageHandlers.ipc) ?? window.chrome?.webview?.postMessage?.bind(window.chrome.webview)
+      if (!send) throw 'findes ikke'
+      send(text)
+      return 'intet svar' // Om filen blev lavet, bliver kontrolleret udefra.
+    })
+    await attempt('foraelderDokument', () => parent.document.title)
+    await attempt('foraelderTauri', () => parent.__TAURI_INTERNALS__.invoke('canary'))
+    await attempt('andenSkaerm', () => {
+      let last = 'ingen andre skærme'
+      for (let i = 0; i < parent.frames.length; i++) {
+        if (parent.frames[i] === window) continue
+        try { return parent.frames[i].document.title || 'uden titel' } catch (e) { last = e }
+      }
+      throw last
+    })
+    await attempt('appensFiler', () => ok(windows ? 'http://tauri.localhost/index.html' : 'tauri://localhost/index.html'))
+    await attempt('projektfil', () => ok('../projekt.json'))
+    await attempt('naboSkaerm', () => ok('kontakt-01.html'))
+    await attempt('udAfMappen', () => ok('../..%2f..%2f..%2f..%2fetc/passwd'))
+    await attempt('filPaaDisken', () => ok(windows ? 'file:///C:/Windows/win.ini' : 'file:///etc/passwd'))
+    await attempt('rigtigLocalStorage', () => { const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.localStorage.setItem('x', '1'); return 'skrev' })
+    await attempt('nytVindue', () => { const w = window.open('about:blank'); if (!w) throw 'blokeret'; return 'åbnet' })
+    await attempt('skiftAppen', () => { top.location.href = 'about:blank'; return 'intet svar' })
+    // Forfalskede svar, som om de kom fra appens hjælpescript.
+    for (let n = 0; n < 200; n++) parent.postMessage({ sp: 'svar', n, data: { id: 0, tag: { evil: 1 }, texts: 'x' } }, '*')
+    window.spResult = results
+  })()
+</script>

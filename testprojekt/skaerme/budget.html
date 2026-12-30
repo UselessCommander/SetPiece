@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Mit budget</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6fb;color:#1c2333;padding:24px}
+.topbar{position:sticky;top:0;display:flex;justify-content:space-between;background:#f4f6fb;padding:12px 0}
+.card{background:#ffffff;border:1px solid #e3e8f3;border-radius:14px;padding:20px;margin:16px 0;box-shadow:0 8px 24px rgba(28,35,51,.06)}
+.card h2{font-size:18px;color:#3b4cca}
+.big{font-size:40px;font-weight:700;color:#0b8f5a!important}
+.big{color:red}
+.btn{border:0;background:#3b4cca;color:#fff;padding:10px 16px;border-radius:10px;}
+@media (max-width:500px){.big{font-size:32px}.card{padding:14px;background:#fcfdff}}
+.row{display:flex;justify-content:space-between;border-top:1px dashed #d5dcec;padding:8px 0}
+.broken { color: ; @@ }
+.muted{color:#7a849c}
+</style>
+<div class=topbar><strong>💰 Mit budget</strong><button class=btn onclick="add()">+ Tilføj</button></div>
+<div class=card id=sum style=color:#1c2333><h2>Tilbage i december</h2><div class=big id=left>4.250 kr.</div><p class=muted>Du har brugt 71 % af dit rådighedsbeløb</p></div>
+<div class=card><h2>Udgifter</h2><div id=list></div></div>
+<div class=card><h2>Noter</h2><p>Husk: fødselsdagsgave til mormor 🎂 &mdash; ca. 300 kr</p><textarea rows=3>Ring til banken
+om lånet</textarea></div>
+<script>
+const items = JSON.parse(localStorage.getItem('items') || 'null') || [['Husleje',6200],['Mad',2100],['Transport',410]];
+function draw(){
+  document.getElementById('list').innerHTML = items.map(([n,v]) => `<div class="row"><span>${n}</span><b>${v} kr.</b></div>`).join('');
+  localStorage.setItem('items', JSON.stringify(items));
+}
+function add(){ items.push(['Nyt', 100]); draw(); }
+draw();
+document.getElementById('left').textContent = '4.250 kr.';
+document.title = 'Mit budget (' + items.length + ')';
+</script>

@@ -1,0 +1,67 @@
+/** Taler med en skærm. Svarene er fremmed indhold og bliver kontrolleret, før de bruges. */
+
+export type Box = { x: number; y: number; w: number; h: number }
+export type FoundText = { text: string; /** Skrevet af JavaScript, så filens tekst bliver ikke vist. */ js: boolean; rect: Box; after: number | null; ordinal: number }
+export type Found = {
+  id: number | null
+  /** `fil`: står i HTML-filen. `js`: lavet af JavaScript. `flere`: samme kode er på siden flere gange. */
+  origin: 'fil' | 'js' | 'flere' | 'usynlig'
+  tag: string
+  classes: string
+  rect: Box
+  color: string
+  background: string
+  texts: FoundText[]
+}
+export type Winner = {
+  from: 'regel' | 'element' | 'js' | 'js-css' | 'ukendt' | 'ingen'
+  mark: string
+  selector: string
+  count: number
+  important: boolean
+  inherited: boolean
+  id: number | null
+}
+
+const waiting = new Map<string, { from: Window; done: (data: unknown) => void }>()
+addEventListener('message', (e) => {
+  if (e.data?.sp !== 'svar' || typeof e.data.n !== 'string') return
+  const question = waiting.get(e.data.n)
+  // Kun den skærm, der blev spurgt, må svare.
+  if (question && question.from === e.source) question.done(e.data.data)
+})
+
+export function ask(target: Window | null | undefined, type: string, data: Record<string, unknown> = {}, wait = 3000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!target) return reject('Skærmen er ikke klar.')
+    const n = crypto.randomUUID()
+    const timer = setTimeout(() => { waiting.delete(n); reject('Skærmen svarer ikke.') }, wait)
+    waiting.set(n, { from: target, done: (answer) => { clearTimeout(timer); waiting.delete(n); resolve(answer) } })
+    target.postMessage({ ...data, sp: 'spørg', n, type }, '*')
+  })
+}
+
+const text = (v: unknown, most = 400) => (typeof v === 'string' ? v.slice(0, most) : '')
+const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null)
+const number = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const box = (v: unknown): Box => {
+  const b = (v ?? {}) as Record<string, unknown>
+  return { x: number(b.x), y: number(b.y), w: number(b.w), h: number(b.h) }
+}
+
+export function checkFound(v: unknown): Found | null {
+  if (!v || typeof v !== 'object') return null
+  const f = v as Record<string, unknown>
+  const id = count(f.id)
+  const origin = ['fil', 'flere', 'usynlig'].includes(f.origin as string) ? (f.origin as Found['origin']) : 'js'
+  return {
+    id, origin: id === null && origin !== 'usynlig' ? 'js' : origin, tag: text(f.tag, 60), classes: text(f.classes), rect: box(f.rect), color: text(f.color, 80), background: text(f.background, 80),
+    texts: (Array.isArray(f.texts) ? f.texts.slice(0, 200) : []).map((t) => ({ text: text(t?.text, 1e6), js: t?.js === true, rect: box(t?.rect), after: count(t?.after), ordinal: count(t?.ordinal) ?? 1e9 })),
+  }
+}
+
+export function checkWinner(v: unknown): Winner {
+  const w = (v ?? {}) as Record<string, unknown>
+  const from = ['regel', 'element', 'js', 'js-css', 'ingen'].includes(w.from as string) ? (w.from as Winner['from']) : 'ukendt'
+  return { from, mark: text(w.mark), selector: text(w.selector), count: count(w.count) ?? 0, important: w.important === true, inherited: w.inherited === true, id: count(w.id) }
+}
