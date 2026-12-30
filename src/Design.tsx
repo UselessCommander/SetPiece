@@ -190,7 +190,7 @@ function Value({ label, property, shown, sources, ready, onSave, onVariable }: V
       </label>
       {isColour(property) && from && <small className="where">{from}</small>}
       {variable && (
-        <label className="check"><input type="checkbox" checked={viaVariable} onChange={(e) => setViaVariable(e.target.checked)} />Ret variablen {variable.property} for alle, der bruger den</label>
+        <label className="check" title={`Ret variablen ${variable.property} for alle, der bruger den`}><input type="checkbox" checked={viaVariable} onChange={(e) => setViaVariable(e.target.checked)} /><span>Ret variablen {variable.property} for alle, der bruger den</span></label>
       )}
     </div>
   )

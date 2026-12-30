@@ -93,6 +93,52 @@ pub fn text(source: &str, after: Option<usize>, ordinal: usize, shown: &str, wan
     if intact { Ok(patch) } else { Err("Teksten kan ikke skrives her uden at ændre mere end den selv.".into()) }
 }
 
+/// Et linjeskift, der er skrevet på skærmen. Det bliver til `<br>`.
+pub const BREAK: char = '\u{2028}';
+
+/// Én tekst fra skærmen: hvor den står, hvad der stod, og hvad der skal stå.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Wanted {
+    pub after: Option<usize>,
+    pub ordinal: usize,
+    pub shown: String,
+    pub wanted: String,
+}
+
+/// Alle tekster i et element på én gang. `cut` er de `<br>`, der er slettet.
+pub fn texts(source: &str, list: &[Wanted], cut: &[usize]) -> Result<Patch, Refused> {
+    enum Step<'a> {
+        Text(&'a Wanted),
+        Cut(usize),
+    }
+    let mut steps: Vec<_> = list.iter().map(|w| ((w.after.map_or(0, |a| a + 1), w.ordinal + 1), Step::Text(w))).collect();
+    steps.extend(cut.iter().map(|&id| ((id + 1, 0), Step::Cut(id))));
+    // Bagfra, så numrene foran bliver ved med at passe.
+    steps.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut now = source.to_string();
+    for (_, step) in &steps {
+        let patch = match step {
+            Step::Cut(id) => {
+                let page = html::read(&now);
+                let tag = page.tags.get(*id).filter(|t| t.name == "br").ok_or("Linjeskiftet findes ikke længere i filen.")?;
+                Patch::replace(&now, tag.span, "")
+            }
+            Step::Text(w) if html::blank(&w.wanted.replace(BREAK, "")) => {
+                let page = html::read(&now);
+                let found = find_text(&now, &page, w.after, w.ordinal, &w.shown)?;
+                Patch::replace(&now, found.span, &w.wanted.replace(BREAK, "<br>"))
+            }
+            Step::Text(w) => {
+                let mut patch = text(&now, w.after, w.ordinal, &w.shown, &w.wanted)?;
+                patch.new = patch.new.replace(BREAK, "<br>");
+                patch
+            }
+        };
+        now = patch.apply(&now).ok_or("Rettelsen passede ikke til filen.")?;
+    }
+    Ok(diff(source, &now))
+}
+
 fn same_tags(a_source: &str, a: &Html, b_source: &str, b: &Html) -> bool {
     a.tags.len() == b.tags.len() && a.tags.iter().zip(&b.tags).all(|(x, y)| x.span.of(a_source) == y.span.of(b_source))
 }

@@ -199,11 +199,15 @@ async function work(app: (first: Info) => void, project: Info) {
     return document.querySelector('.area > .mark b')?.textContent
   }
   check('klik tager det yderste', (await click('h1')) === 'Sektion', document.querySelector('.area > .mark b')?.textContent)
-  check('dobbeltklik går dybere', (await click('h1', {}, 2)) === 'Overskrift', document.querySelector('.area > .mark b')?.textContent)
-  await click('h1', {}, 2)
-  const writer = document.querySelector<HTMLTextAreaElement>('.writer')
-  check('skriv på lærredet', writer)
-  if (writer) { fill(writer, 'Kaffe & kage'); check('teksten rettes', await settle((l) => l.some((e) => e.texts[0]?.text === 'Kaffe & kage'))) }
+  const writes = () => !!document.querySelector('.area > .mark[data-writing="true"]')
+  check('dobbeltklik på en tekst skriver i den', (await click('h1', {}, 2)) === 'Overskrift' && writes(), [document.querySelector('.area > .mark b')?.textContent, writes()])
+  area.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: area.getBoundingClientRect().left + 5, clientY: area.getBoundingClientRect().top + 5 }))
+  dispatchEvent(new PointerEvent('pointerup'))
+  await wait(500)
+  check('klik ved siden af slutter', !writes() && (await api.code(file)).text === html)
+  await click('h1', { ctrlKey: true })
+  fill(await until(() => fieldNamed<HTMLTextAreaElement>('Tekst', 'textarea'), 'tekst'), 'Kaffe & kage')
+  check('teksten rettes', await settle((l) => l.some((e) => e.texts[0]?.text === 'Kaffe & kage')))
   press('Escape')
   await wait(200)
   check('ctrl+klik tager det inderste', (await click('button', { ctrlKey: true })) === 'Knap')
@@ -270,6 +274,19 @@ async function work(app: (first: Info) => void, project: Info) {
   return { steps, wrong }
 }
 
+/** En side med en forside på 100vh skal vises i fuld højde, uden at forsiden bliver strakt, og med alt fremme. */
+async function wholePage(app: (first: Info) => void, base: object) {
+  const { file, after } = await api.add('<!doctype html><title>Lang</title><style>html,body{height:100%;margin:0}h1,p{margin:0}.top{min-height:100vh;background:#eee}.ned{height:1500px;opacity:0;transition:opacity .4s}.ned.synlig{opacity:1}</style><div class="top"><h1>Forside</h1></div><div class="ned"><p>Langt nede</p></div><div class="ned"></div><script>const o=new IntersectionObserver((l)=>l.forEach((e)=>{if(e.isIntersecting)e.target.classList.add("synlig")}),{threshold:.1});document.querySelectorAll(".ned").forEach((e)=>o.observe(e))</script>', { x: 0, y: 0, bredde: 1200, hoejde: 800 })
+  app({ ...after.info, screens: after.info.screens.filter((s) => s.fil === file) })
+  const box = await until(() => { const el = document.querySelector<HTMLElement>('.world .screen'); return el && el.offsetHeight > 800 && el }, 'fuld højde')
+  await wait(2500)
+  const frame = box.querySelector<HTMLIFrameElement>('iframe:last-of-type')!
+  const all = ((await ask(frame.contentWindow, 'all')) as unknown[]).map((v) => checkFound(v)!)
+  const shown = (await ask(frame.contentWindow, 'visible')) as boolean
+  const seen = { skaerm: box.offsetHeight, side: frame.offsetHeight, forside: all.find((e) => e.classes === 'top')?.rect.h, fremme: shown }
+  return { ...base, ...seen, faerdig: true, passer: seen.skaerm === 3800 && seen.side === 3800 && seen.forside === 800 && shown === true }
+}
+
 /** Musen og tastaturet styres udefra af koer.mjs, så browserens egne hændelser også bliver prøvet. */
 async function realMouse(app: (first: Info) => void, base: object) {
   const { file, after } = await api.add('<!doctype html><title>Mus</title><style>main{padding:20px}</style><main><section><h1>Overskrift</h1><p>Tekst</p></section><section><p>Andet</p></section></main>', { x: 0, y: 0, bredde: 400, hoejde: 500 })
@@ -291,16 +308,15 @@ async function realMouse(app: (first: Info) => void, base: object) {
   const at = (x: number, y: number) => [Math.round((x + moved.screenX - moved.clientX) * k), Math.round((y + moved.screenY - moved.clientY) * k)]
   await api.done({ ...base, maal: at(r.left + 30 + h1.rect.x + 40, r.top + 60 + h1.rect.y + h1.rect.h / 2), tomt: at(r.left + 12, r.top + 12) }, false)
   const marks: string[] = []
-  let writer = ''
+  let writes = false
   for (let i = 0; i < 200; i++) {
     await wait(100)
     const mark = document.querySelector<HTMLElement>('.area > .mark:not([hidden]) b')?.textContent
     if (mark && marks.at(-1) !== mark) marks.push(mark)
-    const field = document.querySelector<HTMLTextAreaElement>('.writer')
-    if (field) writer = `${field.value}|${document.activeElement === field}`
-    if ((await api.code(file)).text.includes('<h1>Rettet</h1>')) return { ...base, faerdig: true, rettet: true, mærker: marks, hændelser: seen }
+    writes ||= !!document.querySelector('.area > .mark[data-writing="true"]')
+    if ((await api.code(file)).text.includes('<h1>Rettet<br>igen</h1>')) return { ...base, faerdig: true, rettet: true, mærker: marks, hændelser: seen }
   }
-  return { ...base, faerdig: true, rettet: false, felt: writer, mærker: marks, hændelser: seen, kode: (await api.code(file)).text }
+  return { ...base, faerdig: true, rettet: false, skriver: writes, mærker: marks, hændelser: seen, kode: (await api.code(file)).text }
 }
 
 export async function runTests(kind: string, root: Root, project: Info, recovered: boolean) {
@@ -318,6 +334,7 @@ export async function runTests(kind: string, root: Root, project: Info, recovere
       return void (await api.done({ ...base, reports }))
     }
     if (kind === 'arbejde') return void (await api.done({ ...base, ...(await work(app, project)) }))
+    if (kind === 'hoejde') return void (await api.done(await wholePage(app, base)))
     if (kind === 'klik') return void (await api.done(await realMouse(app, base)))
     if (kind === 'ond') return void (await api.done({ ...base, ...(await hostile()) }))
     if (kind === 'frys') {

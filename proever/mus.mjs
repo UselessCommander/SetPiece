@@ -15,16 +15,19 @@ export const mouse = {
     move: (x, y) => windows(`[void][M]::SetCursorPos(${x}, ${y}); [M]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero)`),
     click: (x, y, times) => windows(`[void][M]::SetCursorPos(${x}, ${y}); Start-Sleep -Milliseconds 80
       1..${times} | % { [M]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [M]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90 }`),
-    type: (text) => windows(`[System.Windows.Forms.SendKeys]::SendWait('${text}{ENTER}')`),
+    type: (text) => windows(`[System.Windows.Forms.SendKeys]::SendWait('${text}')`),
+    key: (name) => windows(`[System.Windows.Forms.SendKeys]::SendWait('${{ enter: '{ENTER}', escape: '{ESC}' }[name]}')`),
   },
   mac: {
     move: (x, y) => mac(`send(5, ${x}, ${y})`),
     click: (x, y, times) => mac(`send(5, ${x}, ${y}); for (let i = 0; i < ${times}; i++) { send(1, ${x}, ${y}); send(2, ${x}, ${y}) }`),
-    type: (text) => execFileSync('osascript', ['-e', `tell application "System Events" to keystroke "${text}"`, '-e', 'delay 0.2', '-e', 'tell application "System Events" to key code 36']),
+    type: (text) => execFileSync('osascript', ['-e', `tell application "System Events" to keystroke "${text}"`]),
+    key: (name) => execFileSync('osascript', ['-e', `tell application "System Events" to key code ${{ enter: 36, escape: 53 }[name]}`]),
   },
   linux: {
     move: (x, y) => execFileSync('xdotool', ['mousemove', x, y].map(String)),
     click: (x, y, times) => execFileSync('xdotool', ['mousemove', x, y, 'click', '--repeat', times, '--delay', 100, 1].map(String)),
-    type: (text) => { execFileSync('xdotool', ['type', '--delay', '40', text]); execFileSync('xdotool', ['key', 'Return']) },
+    type: (text) => execFileSync('xdotool', ['type', '--delay', '40', text]),
+    key: (name) => execFileSync('xdotool', ['key', { enter: 'Return', escape: 'Escape' }[name]]),
   },
 }[{ win32: 'windows', darwin: 'mac' }[process.platform] ?? 'linux']

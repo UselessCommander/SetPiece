@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type After, api, type Changed, type Info, type Placed } from './api'
-import { ask, checkChain, checkFound, checkTree, type Found, type Layer } from './ask'
+import { ask, checkChain, checkFound, checkTree, checkWrite, checkWritten, type Found, type Layer } from './ask'
 import { Code } from './Code'
 import { Compare } from './Compare'
 import { Design } from './Design'
@@ -20,17 +20,15 @@ type At = { x: number; y: number }
 const PHONE = { bredde: 390, hoejde: 844 }
 const COMPUTER = { bredde: 1440, hoejde: 900 }
 
-/** Er teksten lys, skal feltet, den skrives i, være mørkt. */
-const isLight = (colour: string) => {
-  const [r = 0, g = 0, b = 0] = colour.match(/[\d.]+/g)?.map(Number) ?? []
-  return r * 0.3 + g * 0.59 + b * 0.11 > 150
-}
-
 export function Workspace({ first, recovered, onClose }: { first: Info; recovered: boolean; onClose: () => void }) {
   const [info, setInfo] = useState(first)
   /** Placeringer, mens der trækkes. Gemmes først, når man slipper. */
   const [moving, setMoving] = useState<Placed[] | null>(null)
-  const screens = moving ?? info.screens
+  /** Hvor høje siderne er. Det måles, mens de vises, og bliver ikke gemt. */
+  const [heights, setHeights] = useState<Record<string, number>>({})
+  const placed = moving ?? info.screens
+  /** Skærmene, som de ses: så høje som hele siden. */
+  const screens = useMemo(() => placed.map((s) => (s.fuld === false ? s : { ...s, hoejde: Math.max(s.hoejde, heights[s.fil] ?? 0) })), [placed, heights])
   /** Skærme, hvor JS er slået fra lige nu, fordi de frøs. Frøs hele appen, er det dem alle. */
   const [stopped, setStopped] = useState<ReadonlySet<string>>(() => new Set(recovered ? first.screens.map((s) => s.fil) : []))
   const [revisions, setRevisions] = useState<Record<string, number>>({})
@@ -46,8 +44,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const [tab, setTab] = useState<'design' | 'kode'>('design')
   const [big, setBig] = useState(false)
   const [codeFile, setCodeFile] = useState('')
+  /** Tekst, der skal findes i koden. */
+  const [search, setSearch] = useState<{ file: string; text: string } | null>(null)
   const [comparing, setComparing] = useState(false)
-  const [writing, setWriting] = useState<{ file: string; index: number } | null>(null)
+  const [writing, setWriting] = useState<{ file: string; key: string } | null>(null)
 
   const app = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
@@ -57,7 +57,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const mark = useRef<HTMLDivElement>(null)
   const over = useRef<HTMLDivElement>(null)
   const drawn = useRef<HTMLDivElement>(null)
-  const writer = useRef<HTMLTextAreaElement>(null)
+  /** Vis det hele, efterhånden som siderne får deres højde. Kun til brugeren selv flytter lærredet. */
+  const follow = useRef<string | null>('alle')
   const hovered = useRef<{ file: string; rect: Found['rect'] } | null>(null)
   const view = useRef<View>({ x: 0, y: 0, z: 1 })
   const windows = useRef(new Map<string, Window>())
@@ -77,7 +78,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   // ---------- Lærredet flyttes uden om React, så det kan følge med musen ----------
 
   const drawMark = useCallback(() => {
-    const { selected, screens, chosen, writing } = latest.current
+    const { selected, screens, chosen } = latest.current
     const { x, y, z } = view.current
     const put = (el: HTMLElement | null, file: string | undefined, r: Found['rect'] | undefined) => {
       const screen = screens.find((s) => s.fil === file)
@@ -91,16 +92,6 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const s = screens.find((s) => s.fil === file)
       put((outlines.current?.children[i] as HTMLElement) ?? null, file, s && { x: 0, y: 0, w: s.bredde, h: s.hoejde })
     })
-    const text = writing && selected?.found.texts[writing.index]
-    if (writer.current && text && selected) {
-      put(writer.current, selected.file, text.rect)
-      const s = selected.found.styles
-      Object.assign(writer.current.style, {
-        background: isLight(selected.found.color) ? '#1d2925' : '#fff',
-        fontSize: `${parseFloat(s['font-size']) * z}px`, fontWeight: s['font-weight'], textAlign: s['text-align'], color: selected.found.color,
-        lineHeight: s['line-height'] === 'normal' ? 'normal' : `${parseFloat(s['line-height']) * z}px`, minWidth: `${Math.max(60, text.rect.w * z + 24)}px`, minHeight: `${text.rect.h * z + 4}px`,
-      })
-    }
   }, [])
   const settled = useRef(0)
   const move = useCallback((next: View) => {
@@ -159,7 +150,11 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const next = fit(boxes, size().width, size().height)
     move(next.z > 4 ? zoomAt(next, size().width / 2, size().height / 2, 4 / next.z) : next)
   }, [move, showAll])
-  useEffect(showAll, [showAll])
+  useEffect(() => {
+    if (follow.current === 'alle') return showAll()
+    const one = screens.find((s) => s.fil === follow.current)
+    if (one) move(fit([one], size().width, size().height))
+  }, [heights, showAll, move])
   useEffect(drawMark, [selected, chosen, screens, writing, drawMark])
   useEffect(() => move(view.current), [screens, move])
 
@@ -188,6 +183,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const wheel = (e: WheelEvent) => {
       if (latest.current.comparing) return
       e.preventDefault()
+      follow.current = null
       const at = point(e)
       const unit = e.deltaMode === 1 ? 16 : 1
       if (e.ctrlKey || e.metaKey) move(zoomAt(view.current, at.x, at.y, Math.exp(-Math.max(-24, Math.min(24, e.deltaY * unit)) * 0.01)))
@@ -254,18 +250,29 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
 
   // ---------- Markering ----------
 
+  /** Flytter lærredet, hvis elementet ligger helt uden for vinduet. */
+  const show = useCallback((file: string, r: Found['rect']) => {
+    const s = latest.current.screens.find((s) => s.fil === file)
+    if (!s) return
+    const { x, y, z } = view.current
+    const { width, height } = size()
+    const [left, top] = [x + (s.x + r.x) * z, y + (s.y + r.y) * z]
+    if (left < width && top < height && left + r.w * z > 0 && top + r.h * z > 0) return
+    follow.current = null
+    move({ z, x: width / 2 - (s.x + r.x + r.w / 2) * z, y: height / 2 - (s.y + r.y + Math.min(r.h, height / z) / 2) * z })
+  }, [move])
   const pickKey = useCallback(async (file: string, key: string, reveal = false) => {
     const target = windows.current.get(file)
     try {
       if (reveal) await ask(target, 'reveal', { key })
       const found = checkFound(await ask(target, 'describe', { key }))
-      setWriting(null)
+      if (reveal && found) show(file, found.rect)
       setChosen([])
       latest.current = { ...latest.current, selected: found && { file, found } }
       setSelected(found && { file, found })
       return found
     } catch (e) { say(e); return null }
-  }, [say])
+  }, [say, show])
   const pickScreen = useCallback((file: string, more = false) => {
     setSelected(null)
     setWriting(null)
@@ -279,20 +286,67 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const { selected, trees } = latest.current
     return { file: screen.fil, key: choose(trees[screen.fil] ?? [], chain, selected?.file === screen.fil ? selected.found.key : null, how) }
   }, [])
-  const write = useCallback((found: Found | null, file: string) => {
-    const index = found?.origin === 'fil' ? found.texts.findIndex((t) => !t.js) : -1
-    if (index >= 0) setWriting({ file, index })
-    return index >= 0
-  }, [])
+  // ---------- Skriv direkte på skærmen ----------
+
+  /** Begynder at skrive i teksten. `false`: der er ingen tekst her. */
+  const write = useCallback(async (file: string, where: { key: string } | At) => {
+    const target = windows.current.get(file)
+    const frame = [...document.querySelectorAll<HTMLElement>('.world .screen')].find((el) => el.dataset.file === file)?.querySelector<HTMLIFrameElement>('iframe:last-of-type')
+    const begun = checkWrite(await ask(target, 'write', where).catch(() => null))
+    if (!begun) return false
+    if (begun.why === 'js') setNote({
+      text: `“${begun.text.slice(0, 40)}” laves af sidens JS, så teksten står i scriptet.`,
+      action: { label: 'Vis i koden', run: () => { setNote(null); setCodeFile(file); setSearch({ file, text: begun.text }); setTab('kode') } },
+    })
+    else if (begun.why) say('Den samme kode er på siden flere gange, så teksten kan ikke rettes her. Ret den i koden.')
+    else {
+      latest.current = { ...latest.current, writing: { file, key: begun.key } }
+      setWriting({ file, key: begun.key })
+      // Tastaturet skal ind i skærmen, og derefter ind i teksten.
+      frame?.focus()
+      await ask(target, 'take', where).catch(() => {})
+    }
+    await pickKey(file, begun.key)
+    return true
+  }, [pickKey, say])
+  /** Gemmer det, der er skrevet. */
+  const endWriting = useCallback(async () => {
+    const session = latest.current.writing
+    if (!session) return
+    latest.current = { ...latest.current, writing: null }
+    setWriting(null)
+    // Tastaturet tilbage til appen. `blur` på skærmen er ikke nok i Safaris motor.
+    area.current?.focus({ preventScroll: true })
+    const done = checkWritten(await ask(windows.current.get(session.file), 'writeEnd').catch(() => null))
+    if (!done) return say('Skærmen blev hentet igen, mens du skrev, så det sidste kom ikke med.')
+    if (!done.list.length && !done.cut.length) return
+    /** Skærmen viser igen det, der står i filen. */
+    const back = (why: unknown) => { setRevisions((old) => ({ ...old, [session.file]: (old[session.file] ?? 0) + 1 })); say(why) }
+    if (done.empty) return back('Teksten kan ikke være tom, så den gamle er tilbage.')
+    if (done.list.some((t) => t.why)) return back('Noget af teksten laves af JS og kan ikke rettes her. Ret den i koden.')
+    try { applied(await api.texts(session.file, done.list, done.cut)) } catch (e) { back(e) }
+  }, [applied, say])
+  useEffect(() => {
+    // Escape inde i skærmen. Kun den skærm, der bliver skrevet i, må sige til.
+    const told = (e: MessageEvent) => { const w = latest.current.writing; if (w && e.data?.sp === 'skriv' && e.source === windows.current.get(w.file)) void endWriting() }
+    const outside = (e: PointerEvent) => { if (!area.current?.contains(e.target as Node)) void endWriting() }
+    addEventListener('message', told)
+    addEventListener('pointerdown', outside, true)
+    return () => { removeEventListener('message', told); removeEventListener('pointerdown', outside, true) }
+  }, [endWriting])
+
   const pick = useCallback(async (at: At, how: Parameters<typeof choose>[3], more: boolean) => {
     try {
       const hit = await target(at, how)
       if (!hit) { if (!more) { setSelected(null); setChosen([]); setWriting(null) } return }
       if (!hit.key || more) return pickScreen(hit.file, more)
-      const before = latest.current.selected
-      const found = await pickKey(hit.file, hit.key)
-      // Dobbeltklik på det inderste begynder at skrive.
-      if (how === 'dobbelt' && before?.file === hit.file && before.found.key === hit.key) write(found, hit.file)
+      // Dobbeltklik på en tekst skriver i den med det samme, også når den ligger dybt. Ellers går det ét lag dybere.
+      if (how === 'dobbelt') {
+        const s = latest.current.screens.find((s) => s.fil === hit.file)!
+        const p = toWorld(at)
+        if (await write(hit.file, { x: p.x - s.x, y: p.y - s.y })) return
+      }
+      await pickKey(hit.file, hit.key)
     } catch (e) { say(e) }
   }, [target, pickKey, pickScreen, write, say])
 
@@ -328,8 +382,25 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const picking = useRef(Promise.resolve())
   const down = (e: React.PointerEvent) => {
     if ((e.button !== 0 && e.button !== 1) || comparing) return
-    if ((e.target as HTMLElement).closest('textarea, .message, .banner')) return
+    follow.current = null
+    if ((e.target as HTMLElement).closest('.message, .banner')) return
     e.preventDefault()
+    const session = latest.current.writing
+    if (session && e.button === 0) {
+      // Klik i den tekst, der bliver skrevet i, flytter markøren. Klik ved siden af gemmer.
+      const r = latest.current.selected?.found.rect
+      const s = latest.current.screens.find((s) => s.fil === session.file)
+      const inside = (p: At) => s && r && p.x >= s.x + r.x - 2 && p.y >= s.y + r.y - 2 && p.x <= s.x + r.x + r.w + 2 && p.y <= s.y + r.y + r.h + 2
+      const begun = point(e)
+      if (s && inside(toWorld(begun))) {
+        const again = e.timeStamp - clicks.current.time < 500
+        clicks.current = { ...begun, time: e.timeStamp, count: again ? clicks.current.count + 1 : 1 }
+        const caret = (at: At, more: object) => { const p = toWorld(at); void ask(windows.current.get(session.file), 'caret', { x: p.x - s.x, y: p.y - s.y, ...more }).catch(() => {}) }
+        caret(begun, { extend: e.shiftKey, word: clicks.current.count === 2 })
+        return drag(e, (dx, dy) => caret({ x: begun.x + dx, y: begun.y + dy }, { extend: true }))
+      }
+    }
+    picking.current = picking.current.then(endWriting)
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     if (e.button === 1 || space.current || tool === 'hånd') {
       const from = view.current
@@ -391,7 +462,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const { file, after } = await api.add(text, spot ?? free, name)
       applied(after)
       pickScreen(file)
-      if (!spot) move(fit([{ fil: file, ...free }], size().width, size().height))
+      if (!spot) { follow.current = file; move(fit([{ fil: file, ...free }], size().width, size().height)) }
       setNote(null)
     } catch (e) { if (e === 'react') setNote(reactNote()); else say(e) }
   }, [applied, move, pickScreen, reactNote, say])
@@ -413,12 +484,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       setChosen([done.file])
     } catch (e) { say(e) }
   }
-  const fullHeight = async (file: string) => {
-    const height = await ask(windows.current.get(file), 'height').catch(() => 0)
-    if (typeof height === 'number' && height > 0) change1(file, { hoejde: Math.round(Math.min(height, 20000)) }, 'Ny størrelse')
-  }
-
   const onLoaded = useCallback((file: string, w: Window) => {
+    if (latest.current.writing?.file === file) { latest.current.writing = null; setWriting(null); say('Skærmen blev hentet igen, mens du skrev, så det sidste kom ikke med.') }
     windows.current.set(file, w)
     setLoads((old) => ({ ...old, [file]: (old[file] ?? 0) + 1 }))
     const read = () => { if (windows.current.get(file) === w) ask(w, 'tree', {}, 8000).then((v) => setTrees((old) => ({ ...old, [file]: checkTree(v) })), () => {}) }
@@ -431,7 +498,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const found = checkFound(v)
       setSelected((s) => (s?.file === file && s.found.key === now.found.key ? found && { file, found } : s))
     }, () => {})
-  }, [])
+  }, [say])
+  const onHeight = useCallback((file: string, height: number) => setHeights((old) => (old[file] === height ? old : { ...old, [file]: height })), [])
   const onStuck = useCallback((file: string) => {
     setStopped((old) => new Set([...old, file]))
     say(`${shortName(file)} svarede ikke, så JS er slået fra på den.`)
@@ -455,7 +523,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const path = pathTo(trees[selected.file] ?? [], selected.found.key)
     const me = path.at(-1)
     if (!me) return
-    if (where === 'ind') { if (me.kids[0]) void pickKey(selected.file, me.kids[0].key, true); else write(selected.found, selected.file); return }
+    if (where === 'ind') {
+      void write(selected.file, { key: me.key }).then((ok) => { if (!ok && me.kids[0]) void pickKey(selected.file, me.kids[0].key, true) }, say)
+      return
+    }
     const parent = path.at(-2)
     if (where === 'ud') return parent ? void pickKey(selected.file, parent.key) : pickScreen(selected.file)
     const row = parent?.kids ?? trees[selected.file]
@@ -526,17 +597,11 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     setFrames(await measureZoom(move, fit(screens, r.width, r.height), r.width, r.height))
     setNote(null)
   }
-  const saveWritten = (value: string) => {
-    const text = writing && selected?.found.texts[writing.index]
-    setWriting(null)
-    if (text && selected && value !== text.text) void run(api.text(selected.file, text.after, text.ordinal, text.text, value))
-  }
+  const list = useMemo(() => placed.map((s) => (
+    <Screen key={s.fil} file={s.fil} x={s.x} y={s.y} width={s.bredde} height={s.hoejde} full={s.fuld !== false} js={runsJs(s)} revision={revisions[s.fil] ?? 0} onLoaded={onLoaded} onStuck={onStuck} onHeight={onHeight} />
+  )), [placed, runsJs, revisions, onLoaded, onStuck, onHeight])
 
-  const list = useMemo(() => screens.map((s) => (
-    <Screen key={s.fil} file={s.fil} x={s.x} y={s.y} width={s.bredde} height={s.hoejde} js={runsJs(s)} revision={revisions[s.fil] ?? 0} onLoaded={onLoaded} onStuck={onStuck} />
-  )), [screens, runsJs, revisions, onLoaded, onStuck])
-
-  const one = chosen.length === 1 ? screens.find((s) => s.fil === chosen[0]) : undefined
+  const one = chosen.length === 1 ? placed.find((s) => s.fil === chosen[0]) : undefined
   const codeFiles = [...info.screens.map((s) => s.fil), ...info.files]
   const active = selected?.file ?? chosen[0]
   // Kode-fanen følger den skærm, der er markeret.
@@ -548,7 +613,6 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     // <style> og andet, der ikke kan ses, bliver ikke markeret.
     if ((now?.file !== file || now.found.id !== id) && pathTo(latest.current.trees[file] ?? [], `i${id}`).length) void pickKey(file, `i${id}`, true)
   }, [pickKey])
-  const text = writing && selected?.found.texts[writing.index]
 
   return (
     <div className="app" ref={app} data-big={tab === 'kode' && big}>
@@ -569,7 +633,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
 
       <Layers screens={info.screens} trees={trees} chosen={chosen} selected={selected && { file: selected.file, key: selected.found.key }} onScreen={pickScreen} onLayer={(file, key) => void pickKey(file, key, true)} />
 
-      <div className="area" ref={area} data-tool={tool} onPointerDown={down} onPointerMove={(e) => void hover(e)} onPointerLeave={leave} onDragOver={(e) => e.preventDefault()} onDrop={(e) => void drop(e)}>
+      <div className="area" ref={area} tabIndex={-1} data-tool={tool} onPointerDown={down} onPointerMove={(e) => void hover(e)} onPointerLeave={leave} onMouseDown={(e) => { if (writing && !(e.target as HTMLElement).closest('.message, .banner')) e.preventDefault() }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => void drop(e)}>
         <div className="world" ref={world}>{list}</div>
         <div className="names" ref={names}>
           {screens.map((s) => (
@@ -581,14 +645,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         <div ref={outlines}>{chosen.map((f) => <div key={f} className="mark" hidden />)}</div>
         <div className="over" ref={over} hidden />
         <div className="over" ref={drawn} hidden />
-        <div className="mark" ref={mark} hidden data-js={selected ? selected.found.origin !== 'fil' : undefined}>{selected && <b>{selected.found.origin === 'js' ? 'Laves af JS' : kind(selected.found.tag)}</b>}</div>
-        {text && (
-          <textarea
-            ref={writer} className="writer" key={`${selected!.found.key}-${writing.index}`} defaultValue={text.text} autoFocus aria-label="Ret tekst"
-            onFocus={(e) => e.currentTarget.select()} onBlur={(e) => saveWritten(e.currentTarget.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') { e.currentTarget.value = text.text; setWriting(null) } else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur() } }}
-          />
-        )}
+        <div className="mark" ref={mark} hidden data-writing={!!writing} data-js={selected ? selected.found.origin !== 'fil' : undefined}>{selected && <b>{selected.found.origin === 'js' ? 'Laves af JS' : kind(selected.found.tag)}</b>}</div>
         {!info.trusted && (
           <div className="banner" role="alertdialog" aria-label="Må koden køre?">
             <p>Projektet er ikke lavet på denne computer, så skærmenes JS er slået fra. Slå kun JS til, hvis du stoler på den, du har fået det af.</p>
@@ -606,7 +663,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
           <button role="tab" aria-selected={tab === 'kode'} onClick={() => setTab('kode')}>Kode</button>
         </div>
         {tab === 'kode' && shownCode && (
-          <Code key={info.folder} file={shownCode} files={codeFiles} onFile={setCodeFile} revision={revisions[shownCode] ?? 0} goto={goto} onElement={pickFromCode} onChanged={applied} onStep={step} onMessage={say} big={big} onBig={() => setBig(!big)} />
+          <Code key={info.folder} file={shownCode} files={codeFiles} onFile={setCodeFile} revision={revisions[shownCode] ?? 0} goto={goto} search={search} onElement={pickFromCode} onChanged={applied} onStep={step} onMessage={say} big={big} onBig={() => setBig(!big)} />
         )}
         {tab === 'kode' && !shownCode && <section><p>Der er ingen kode endnu. Indsæt en skærm først.</p></section>}
         {tab === 'design' && (
@@ -617,7 +674,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
                 <Design key={`${selected.file}|${selected.found.key}`} file={selected.file} found={selected.found} target={windows.current.get(selected.file)} version={loads[selected.file] ?? 0} run={run} />
               </section>
             )}
-            {one && <ScreenPanel key={one.fil} screen={one} js={runsJs(one)} trusted={info.trusted} onChange={(c, label) => { if ('js' in c) setStopped((old) => new Set([...old].filter((f) => f !== one.fil))); change1(one.fil, c, label) }} onRename={(name) => void rename(one.fil, name)} onFullHeight={() => void fullHeight(one.fil)} onCopy={() => void copy([one.fil])} onRemove={() => void run(api.remove([one.fil]))} />}
+            {one && <ScreenPanel key={one.fil} screen={one} js={runsJs(one)} trusted={info.trusted} onChange={(c, label) => { if ('js' in c) setStopped((old) => new Set([...old].filter((f) => f !== one.fil))); change1(one.fil, c, label) }} onRename={(name) => void rename(one.fil, name)} height={screens.find((s) => s.fil === one.fil)?.hoejde ?? one.hoejde} onCopy={() => void copy([one.fil])} onRemove={() => void run(api.remove([one.fil]))} />}
             {chosen.length > 1 && (
               <section>
                 <h2>{chosen.length} skærme</h2>
@@ -627,8 +684,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
             )}
             {!selected && !chosen.length && (
               <section>
-                <p>Klik for at markere, og dobbeltklik for at gå et lag dybere. Cmd/Ctrl+klik rammer det inderste.</p>
-                <p>Zoom med Cmd/Ctrl og rul. Hold mellemrum nede for at flytte lærredet. Alt og rul ruller på selve skærmen.</p>
+                <p>Klik for at markere. Dobbeltklik på en tekst for at skrive i den, og på andet for at gå et lag dybere. Cmd/Ctrl+klik rammer det inderste.</p>
+                <p>Zoom med Cmd/Ctrl og rul. Hold mellemrum nede for at flytte lærredet. </p>
                 <p>Vælg flere skærme med Shift+klik for at sammenligne dem.</p>
                 <button onClick={() => void measure()}>Mål zoom i 6 sekunder</button>
                 {frames && <p>{frames.average} billeder i sekundet. Langsomste billede: {frames.slowest} ms. Billeder over 34 ms: {frames.slow} af {frames.frames}.</p>}

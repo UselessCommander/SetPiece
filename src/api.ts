@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number; kilde?: string; js?: boolean }
+export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number; kilde?: string; js?: boolean; /** `false`: skærmen er kun så høj som `hoejde`. Ellers viser den hele siden. */ fuld?: boolean }
 export type Info = {
   name: string; folder: string; trusted: boolean; screens: Placed[]; files: string[]
   problem: string | null; undo: string | null; redo: string | null
@@ -29,6 +29,7 @@ export const api = {
   place: (screens: Placed[], label: string) => invoke<After>('screens_place', { screens, label }),
 
   text: (file: string, after: number | null, ordinal: number, shown: string, wanted: string) => invoke<After>('edit_text', { file, after, ordinal, shown, wanted }),
+  texts: (file: string, list: { after: number | null; ordinal: number; shown: string; wanted: string }[], cut: number[]) => invoke<After>('edit_texts', { file, list, cut }),
   ruleInfo: (screen: string, mark: string, property: string) => invoke<RuleInfo>('rule_info', { screen, mark, property }),
   rule: (screen: string, mark: string, property: string, value: string) => invoke<After>('edit_rule', { screen, mark, property, value }),
   element: (file: string, id: number, property: string, value: string, important: boolean) => invoke<After>('edit_element', { file, id, property, value, important }),

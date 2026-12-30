@@ -88,6 +88,24 @@ export function checkFound(v: unknown): Found | null {
   }
 }
 
+/** Hvad der skete, da der blev trykket på en tekst for at skrive i den. */
+export function checkWrite(v: unknown): { key: string; why: string; text: string } | null {
+  const w = v as Record<string, unknown> | null
+  const key = checkKey(w?.key)
+  return w && key ? { key, why: text(w.why, 20), text: text(w.text) } : null
+}
+
+export type Written = { empty: boolean; list: { after: number | null; ordinal: number; shown: string; wanted: string; why: string }[]; cut: number[] }
+export function checkWritten(v: unknown): Written | null {
+  const w = v as Record<string, unknown> | null
+  if (!w || !Array.isArray(w.list)) return null
+  return {
+    empty: w.empty === true,
+    list: w.list.slice(0, 500).map((t) => ({ after: count(t?.after), ordinal: count(t?.ordinal) ?? 1e9, shown: text(t?.shown, 1e6), wanted: text(t?.wanted, 1e6), why: text(t?.why, 20) })),
+    cut: (Array.isArray(w.cut) ? w.cut.slice(0, 200) : []).flatMap((id) => count(id) ?? []),
+  }
+}
+
 export function checkWinner(v: unknown): Winner {
   const w = (v ?? {}) as Record<string, unknown>
   const from = ['regel', 'element', 'js', 'js-css', 'ingen'].includes(w.from as string) ? (w.from as Winner['from']) : 'ukendt'

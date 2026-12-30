@@ -10,12 +10,14 @@ type Props = {
   trusted: boolean
   onChange: (change: Partial<Placed>, label: string) => void
   onRename: (name: string) => void
-  onFullHeight: () => void
+  /** Højden, som skærmen vises med lige nu. */
+  height: number
   onCopy: () => void
   onRemove: () => void
 }
 
-export function ScreenPanel({ screen: s, js, trusted, onChange, onRename, onFullHeight, onCopy, onRemove }: Props) {
+export function ScreenPanel({ screen: s, js, trusted, onChange, onRename, height, onCopy, onRemove }: Props) {
+  const full = s.fuld !== false
   const side = (which: 'bredde' | 'hoejde') => (value: string) => {
     const n = Math.round(Number(value.replace('px', '').trim()))
     if (Number.isFinite(n) && n >= 40 && n <= 20000 && n !== s[which]) onChange({ [which]: n }, 'Ny størrelse')
@@ -28,9 +30,10 @@ export function ScreenPanel({ screen: s, js, trusted, onChange, onRename, onFull
       <div className="row">{SIZES.map(([name, bredde, hoejde]) => <button key={name} aria-pressed={s.bredde === bredde && s.hoejde === hoejde} onClick={() => onChange({ bredde, hoejde }, 'Ny størrelse')}>{name}</button>)}</div>
       <div className="pair">
         <Line label="Bredde" value={String(s.bredde)} onSave={side('bredde')} />
-        <Line label="Højde" value={String(s.hoejde)} onSave={side('hoejde')} />
+        <Line label={full ? 'Vinduets højde' : 'Højde'} value={String(s.hoejde)} onSave={side('hoejde')} />
       </div>
-      <button onClick={onFullHeight}>Vis hele siden<small>gør skærmen så høj som indholdet</small></button>
+      <label className="check"><input type="checkbox" checked={full} onChange={() => onChange({ fuld: full ? false : undefined }, full ? 'Vis kun vinduet' : 'Vis hele siden')} /> Vis hele siden</label>
+      {full && <p className="where">Siden er {height.toLocaleString('da-DK')} px høj.</p>}
       <label className="check"><input type="checkbox" checked={js} disabled={!trusted} onChange={() => onChange({ js: js ? false : undefined }, js ? 'Slå JS fra' : 'Slå JS til')} /> Kør skærmens JS</label>
       <div className="row"><button onClick={onCopy}>Duplikér</button><button onClick={onRemove}>Slet</button></div>
     </section>

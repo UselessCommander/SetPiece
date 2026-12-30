@@ -31,6 +31,12 @@
   let cookies = ''
   Object.defineProperty(document, 'cookie', { get: () => cookies, set: (v) => { cookies = [cookies, String(v).split(';')[0]].filter(Boolean).join('; ') }, configurable: true })
 
+  // Skærmen viser hele siden på én gang. Alt på siden er altså synligt, også selv om lærredet er zoomet ind på noget andet.
+  const Watch = window.IntersectionObserver
+  if (Watch) window.IntersectionObserver = class IntersectionObserver extends Watch {
+    constructor(done, options) { super(done, { ...options, root: options?.root ?? document }) }
+  }
+
   const idOf = (el) => (el.hasAttribute(ID) ? Number(el.getAttribute(ID)) : null)
   const blank = (text) => !/[^ \t\n\r\f]/.test(text)
   const IMPLIED = /^(HTML|HEAD|BODY|TBODY|COLGROUP)$/
@@ -214,6 +220,199 @@
     return chain
   }
 
+  // ---------- Hele siden på én gang ----------
+
+  /**
+   * Skærmen er så høj som siden. `100vh` skal stadig være vinduets højde, ellers strækker en forside sig uden ende.
+   * Derfor bliver vh regnet ud fra `--sp-vh`. Det sker kun i visningen og aldrig i filen.
+   */
+  let view = 0
+  let extra = 0
+  const own = document.createElement('style')
+  own.textContent = 'html{scrollbar-width:none}html::-webkit-scrollbar{display:none}'
+  ;(document.head ?? document.documentElement).append(own)
+  const tall = (css) => css
+    .replace(/(^|[\s(,:*/+])(-?\d*\.?\d+)[sld]?v[hb](?![\w-])/gi, '$1calc($2 * var(--sp-vh))')
+    .replace(/(^|[\s(,:*/+])(-?\d*\.?\d+)[sld]?vm(in|ax)(?![\w-])/gi, '$1calc($2 * m$3(1vw, var(--sp-vh)))')
+  const HTML = /(^|,)\s*(html|:root)\s*(,|$)/i
+  const seen = new WeakMap()
+  function retell(rules) {
+    for (const rule of rules) {
+      if (rule.style) {
+        const text = rule.style.cssText
+        let next = tall(text)
+        if (HTML.test(rule.selectorText ?? '')) next = next.replace(/((?:^|[\s;])(?:min-)?height:\s*)([\d.]+)%/gi, '$1calc($2 * var(--sp-vh))')
+        if (next !== text) rule.style.cssText = next
+      }
+      let inner = null
+      try { inner = rule.cssRules ?? rule.styleSheet?.cssRules } catch { /* Fra et andet websted. */ }
+      if (inner?.length) retell(inner)
+    }
+  }
+  function measure() {
+    if (!own.isConnected) (document.head ?? document.documentElement).append(own)
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) {
+      try {
+        if (seen.get(sheet) === sheet.cssRules.length) continue
+        retell(sheet.cssRules)
+        seen.set(sheet, sheet.cssRules.length)
+      } catch { /* Fra et andet websted. */ }
+    }
+    for (const el of document.querySelectorAll('[style*="vh"], [style*="vmin"], [style*="vmax"], [style*="vb"]')) {
+      const next = tall(el.style.cssText)
+      if (next !== el.style.cssText) el.style.cssText = next
+    }
+    const natural = Math.ceil(document.documentElement.getBoundingClientRect().height)
+    // Noget kan stikke ud under siden, fx et element med fast placering.
+    const all = page().scrollHeight
+    if (all > innerHeight) extra = Math.max(0, all - natural)
+    return Math.max(view, natural + extra)
+  }
+  function full(height) {
+    if (height !== view) {
+      view = height
+      own.textContent += `:root{--sp-vh:${height / 100}px}`
+    }
+    return measure()
+  }
+  /** Svarer først, når siden har fået en anden højde. */
+  const grown = (height, known) => new Promise((done) => {
+    const look = () => { const now = full(height); if (Math.abs(now - known) > 1) { clearInterval(timer); done(now) } }
+    const timer = setInterval(look, 500)
+    setTimeout(() => { clearInterval(timer); done(known) }, 20000)
+  })
+
+  // ---------- Skriv direkte på siden ----------
+
+  // Siden må gerne ændre sig, mens der bliver skrevet. Bagefter er det kun teksterne, der sendes til appen.
+  let writing = null
+  const text = (n) => n.nodeType === 3
+  const hasText = (el) => [...el.childNodes].some((n) => text(n) && !blank(n.data))
+  /** Hele overskriften, også når musen er på et fremhævet ord i den. */
+  function whole(el) {
+    while (el.parentElement && hasText(el.parentElement) && getComputedStyle(el).display.startsWith('inline')) el = el.parentElement
+    return el
+  }
+  function write({ key, x, y }) {
+    const start = key ? byKey(String(key)) : document.elementFromPoint(x, y)
+    if (!start || !hasText(start) || /^(TEXTAREA|SELECT|OPTION)$/.test(start.tagName) || start.namespaceURI?.endsWith('svg')) return null
+    const el = whole(start)
+    const known = texts()
+    const nodes = []
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    while (walker.nextNode()) {
+      const node = walker.currentNode
+      if (blank(node.data)) continue
+      const from = origin(node.parentElement)
+      nodes.push({ node, shown: node.data, why: from !== 'fil' ? from : rewritten.has(node.parentElement) || !known.has(node) ? 'js' : '', ...known.get(node) })
+    }
+    const mine = nodes.find((n) => n.node.parentElement === start)
+    if (mine?.why) return { key: keyOf(start), why: mine.why, text: mine.shown.trim() }
+    if (writing) end()
+    writing = { el, nodes, inside: new Set(el.querySelectorAll('*')), before: ['style', 'contenteditable', 'spellcheck'].map((a) => [a, el.getAttribute(a)]) }
+    for (const [name, value] of [['outline', 'none'], ['user-select', 'text'], ['-webkit-user-select', 'text'], ['cursor', 'text']]) el.style.setProperty(name, value, 'important')
+    el.setAttribute('contenteditable', 'true')
+    el.setAttribute('spellcheck', 'false')
+    return { key: keyOf(el), why: '' }
+  }
+  /** Når skærmen har fået tastaturet: Enter markerer hele teksten, og et klik sætter markøren, hvor der blev klikket. */
+  function take({ key, x, y }) {
+    if (!writing) return false
+    writing.el.focus({ preventScroll: true })
+    if (key) getSelection().selectAllChildren(writing.el)
+    else caret({ x, y })
+    return true
+  }
+  function caret({ x, y, extend, word }) {
+    if (!writing) return false
+    const range = document.caretRangeFromPoint?.(x, y)
+    const selection = getSelection()
+    if (!range || !writing.el.contains(range.startContainer)) {
+      if (!extend) { selection.selectAllChildren(writing.el); selection.collapseToEnd() }
+      return true
+    }
+    if (extend && selection.anchorNode) selection.extend(range.startContainer, range.startOffset)
+    else selection.collapse(range.startContainer, range.startOffset)
+    if (word) { selection.modify('move', 'backward', 'word'); selection.modify('extend', 'forward', 'word') }
+    return true
+  }
+  /** Slutter og fortæller, hvad der nu står i hver af de tekster, der var der i forvejen. */
+  function end() {
+    const w = writing
+    writing = null
+    if (!w) return null
+    const now = new Map()
+    const known = new Set(w.nodes.map((n) => n.node))
+    let last = null
+    let waiting = ''
+    let run = []
+    // Browseren deler tekster op, når der bliver skrevet. Det nye hører til den gamle tekst i samme stykke.
+    const close = () => {
+      const old = run.filter((p) => p.node)
+      if (old.length) {
+        let into = old[0].node
+        for (const p of run) { if (p.node) into = p.node; now.set(into, (now.get(into) ?? '') + p.text) }
+        if (waiting) { now.set(old[0].node, waiting + now.get(old[0].node)); waiting = '' }
+        last = into
+      } else {
+        const added = run.map((p) => p.text).join('')
+        if (!blank(added)) { if (last) now.set(last, now.get(last) + added); else waiting += added }
+      }
+      run = []
+    }
+    const visit = (parent) => {
+      for (const node of parent.childNodes) {
+        if (text(node)) { if (known.has(node) || !blank(node.data) || run.length) run.push({ node: known.has(node) ? node : null, text: node.data }) }
+        else if (node.nodeType !== 1) continue
+        else if (w.inside.has(node)) { close(); visit(node); close() }
+        else if (node.tagName === 'BR') run.push({ node: null, text: '\u2028' })
+        else visit(node)
+      }
+    }
+    visit(w.el)
+    close()
+    // Browseren sætter selv et usynligt linjeskift til sidst.
+    if (last) now.set(last, now.get(last).replace(/\u2028+(\s*)$/, '$1'))
+    const list = w.nodes.map((n) => {
+      let wanted = now.get(n.node) ?? ''
+      if (!n.shown.includes('\u00a0')) wanted = wanted.replace(/\u00a0/g, ' ')
+      return { after: n.after ?? null, ordinal: n.ordinal ?? 0, shown: n.shown, wanted, why: n.why }
+    })
+    for (const [name, value] of w.before) if (value === null) w.el.removeAttribute(name); else w.el.setAttribute(name, value)
+    getSelection().removeAllRanges()
+    w.el.blur()
+    return {
+      empty: blank(list.map((n) => n.wanted).join('').replace(/\u2028/g, '')),
+      list: list.filter((n) => n.wanted !== n.shown),
+      cut: [...w.inside].filter((n) => n.tagName === 'BR' && !n.isConnected && idOf(n) !== null).map(idOf),
+    }
+  }
+  const stop = () => post({ sp: 'skriv' }, '*')
+  const insert = (what, value) => document.execCommand(what, false, value)
+  // Sidens egne genveje må ikke mærke, at der bliver skrevet.
+  for (const name of ['keydown', 'keyup', 'keypress']) addEventListener(name, (e) => {
+    if (!writing) return
+    e.stopImmediatePropagation()
+    const command = e.metaKey || e.ctrlKey
+    const button = e.key === ' ' && writing.el.closest('button, summary')
+    if (button) e.preventDefault()
+    if (name !== 'keydown' || e.isComposing) return
+    if (button) insert('insertText', ' ')
+    else if (e.key === 'Escape' || e.key === 'Tab' || (command && (e.key === 'Enter' || e.key.toLowerCase() === 's'))) { e.preventDefault(); stop() }
+    else if (e.key === 'Enter') { e.preventDefault(); insert('insertLineBreak') }
+  }, true)
+  addEventListener('beforeinput', (e) => {
+    if (!writing) return
+    e.stopImmediatePropagation()
+    if (/^(format|insertParagraph|insertOrdered|insertUnordered|insertFromDrop)/.test(e.inputType)) e.preventDefault()
+  }, true)
+  addEventListener('paste', (e) => {
+    if (!writing) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    insert('insertText', (e.clipboardData?.getData('text/plain') ?? '').replace(/\s*[\r\n]+\s*/g, ' '))
+  }, true)
+
   const page = () => document.scrollingElement ?? document.documentElement
   const byId = (id) => document.querySelector(`[${ID}="${Number(id)}"]`)
   const everything = () => [...document.querySelectorAll('*')]
@@ -238,6 +437,18 @@
       return el.scrollTop
     },
     height: () => Math.max(page().scrollHeight, document.body?.scrollHeight ?? 0),
+    full: ({ height }) => full(Number(height)),
+    grown: ({ height, known }) => grown(Number(height), Number(known)),
+    // Når en ny udgave tager over, må intet glide ind forfra.
+    settle: () => new Promise((done) => {
+      const finish = () => { for (const a of document.getAnimations()) try { a.finish() } catch { /* Kører uden ende. */ } }
+      setTimeout(finish, 60)
+      setTimeout(() => { finish(); done(true) }, 140)
+    }),
+    write,
+    take,
+    caret,
+    writeEnd: end,
     // Kun til prøverne.
     all: () => everything().map((el) => describe(el)),
     snapshot: () => {
@@ -250,6 +461,7 @@
       const s = getComputedStyle(el)
       return [idOf(el), s.color, s.backgroundColor]
     }),
+    visible: () => everything().every((el) => getComputedStyle(el).opacity === '1'),
     result: () => window.spResult ?? null,
   }
 
@@ -258,6 +470,8 @@
     e.stopImmediatePropagation()
     let data = null
     try { data = answers[e.data.type]?.(e.data) ?? null } catch (error) { data = { error: String(error) } }
-    post({ sp: 'svar', n: e.data.n, data }, '*')
+    const answer = (data) => post({ sp: 'svar', n: e.data.n, data }, '*')
+    if (data?.then) data.then(answer, () => answer(null))
+    else answer(data)
   }, true)
 })()

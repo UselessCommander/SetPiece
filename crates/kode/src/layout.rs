@@ -76,14 +76,16 @@ pub fn read(project: &mut Project) -> (Layout, Option<String>) {
     let files = project.screens();
     layout.skaerme.retain(|p| files.contains(&p.fil));
     let fresh = layout.skaerme.is_empty();
-    let bottom = layout.skaerme.iter().map(|p| p.y + p.hoejde).max().map_or(0, |y| y + 160);
+    // Skærme viser hele siden og kan være meget høje, så nye kommer til højre for de andre og ikke under.
+    let right = layout.skaerme.iter().map(|p| p.x + p.bredde).max().map_or(0, |x| x + 120);
+    let top = layout.skaerme.iter().map(|p| p.y).min().unwrap_or(0);
     let mut n = 0;
     for fil in files {
         if layout.skaerme.iter().any(|p| p.fil == fil) {
             continue;
         }
         let (bredde, hoejde) = if fresh { SIZES[((n / 3 + n) % 3) as usize] } else { SIZES[2] };
-        layout.skaerme.push(Placed { fil, x: (n % 5) * 1560, y: bottom + n / 5 * 1340, bredde, hoejde, kilde: None, js: None, andet: Map::new() });
+        layout.skaerme.push(Placed { fil, x: right + (n % 10) * 1560, y: top + n / 10 * 6000, bredde, hoejde, kilde: None, js: None, andet: Map::new() });
         n += 1;
     }
     (layout, problem)

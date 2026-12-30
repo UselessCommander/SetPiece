@@ -60,6 +60,8 @@ for (let i = 0; i < 4; i++) {
   const use = await run('arbejde', 90, (r) => r.steps)
   want(use?.wrong?.length === 0, `Brugerfladen: ${JSON.stringify(use?.wrong ?? use)}`)
 }
+const height = await run('hoejde', 40, (r) => 'passer' in r)
+want(height?.passer, `Hele siden: ${JSON.stringify(height)}`)
 // Rigtig mus og rigtigt tastatur: klik, dobbeltklik ind i overskriften, dobbeltklik igen, skriv.
 let clicked = false
 const real = await run('klik', 60, (r) => r.faerdig, true, async (now, i) => {
@@ -74,6 +76,9 @@ const real = await run('klik', 60, (r) => r.faerdig, true, async (now, i) => {
     mouse.click(...now.maal, 2)
     await sleep(1200)
     mouse.type('Rettet')
+    mouse.key('enter')
+    mouse.type('igen')
+    mouse.key('escape')
   } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
 })
 want(real?.rettet, `Dobbeltklik og skriv: ${JSON.stringify(real)}`)

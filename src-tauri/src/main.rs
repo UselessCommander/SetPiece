@@ -435,6 +435,11 @@ fn edit_text(state: State<AppState>, file: String, after: Option<usize>, ordinal
     edit(&state, "Ret tekst", &file, |source| patch::text(source, after, ordinal, &shown, &wanted))
 }
 
+#[tauri::command(async)]
+fn edit_texts(state: State<AppState>, file: String, list: Vec<patch::Wanted>, cut: Vec<usize>) -> Result<After> {
+    edit(&state, "Ret tekst", &file, |source| patch::texts(source, &list, &cut))
+}
+
 /// Mærket kommer fra skærmen og kan være forfalsket. Det må kun pege på skærmens egen fil eller en CSS-fil.
 fn parse_mark<'a>(mark: &'a str, screen: &str) -> Result<(&'a str, usize, bool)> {
     let (file, index) = mark.rsplit_once('|').ok_or("Reglen kendes ikke.")?;
@@ -667,7 +672,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, project_new, project_open, project_example, project_close, project_trust, screen_url, screen_closed, screen_add, screens_remove, screens_copy,
-            screen_rename, screens_place, edit_text, rule_info, edit_rule, edit_element, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
+            screen_rename, screens_place, edit_text, edit_texts, rule_info, edit_rule, edit_element, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
         ])
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {

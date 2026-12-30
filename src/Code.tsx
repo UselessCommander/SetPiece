@@ -56,6 +56,8 @@ type Props = {
   /** Tæller op, når filen er ændret, uanset af hvem. */
   revision: number
   goto: Goto | null
+  /** Tekst, der skal findes, fx i et script. */
+  search: { file: string; text: string } | null
   /** Markøren er flyttet ind i et element. */
   onElement: (file: string, id: number) => void
   onChanged: (after: After) => void
@@ -64,6 +66,9 @@ type Props = {
   big: boolean
   onBig: () => void
 }
+
+/** Den sidste søgning, så den ikke gentages, når fanen åbnes igen. */
+let searched: object | null = null
 
 export function Code(props: Props) {
   const { file, files, revision, goto, big } = props
@@ -157,6 +162,7 @@ export function Code(props: Props) {
       view.current = new EditorView({ state, parent: place.current })
       if (draft) void commit()
       jump()
+      find()
     }, (e) => latest.current.onMessage(String(e)))
     return () => {
       gone = true
@@ -198,6 +204,26 @@ export function Code(props: Props) {
     }, () => {})
   }, [file])
   useEffect(jump, [goto?.file, goto?.id, revision, jump])
+
+  const { search } = props
+  const find = useCallback(() => {
+    const to = latest.current.search
+    const v = view.current
+    if (!to || to.file !== file || !v || to === searched) return
+    searched = to
+    const all = v.state.doc.toString()
+    // Er teksten sat sammen af flere stykker, ledes der efter det længste, der står i koden.
+    const words = to.text.split(/\s+/)
+    for (let n = words.length; n > 0; n--) for (let i = 0; i + n <= words.length; i++) {
+      const piece = words.slice(i, i + n).join(' ')
+      const at = piece.length > 2 ? all.lastIndexOf(piece) : -1
+      if (at < 0) continue
+      v.focus()
+      return v.dispatch({ selection: { anchor: at, head: at + piece.length }, effects: EditorView.scrollIntoView(at, { y: 'center' }), annotations: Ours.of(true) })
+    }
+    latest.current.onMessage('Teksten blev ikke fundet i koden.')
+  }, [file])
+  useEffect(find, [search, find])
 
   const keepMine = () => { base.current = other!; setOther(null); void commit(true) }
   const useOther = () => { base.current = other!; replace(other!); setOther(null); setError(null); void api.draft(file, '', null) }

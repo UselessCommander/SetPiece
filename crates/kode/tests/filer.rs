@@ -338,3 +338,16 @@ fn opening_changes_nothing() {
     }
     assert!(!folder.path().join("projekt.json").exists());
 }
+
+#[test]
+fn a_whole_heading_is_one_edit() {
+    let source = "<h1>Ild, røg og<br><em>sæsonens</em> råvarer.</h1>\n<p>Rør ikke &amp; mig</p>";
+    let w = |after, shown: &str, wanted: &str| patch::Wanted { after: Some(after), ordinal: 0, shown: shown.into(), wanted: wanted.into() };
+    let run = |list: &[patch::Wanted], cut: &[usize]| patch::texts(source, list, cut).map(|p| p.apply(source).unwrap());
+    let all = [w(0, "Ild, røg og", "Ild & røg "), w(2, "sæsonens", "årets"), w(2, "Rør", "x")];
+    assert_eq!(run(&all[..2], &[1]).unwrap(), "<h1>Ild &amp; røg <em>årets</em> råvarer.</h1>\n<p>Rør ikke &amp; mig</p>");
+    assert!(run(&all, &[]).is_err());
+    assert_eq!(run(&[w(2, "sæsonens", "sæ\u{2028}sonens")], &[]).unwrap(), source.replace("sæsonens", "sæ<br>sonens"));
+    assert_eq!(run(&[w(2, "sæsonens", "")], &[]).unwrap(), source.replace("sæsonens", ""));
+    assert!(run(&[], &[0]).is_err(), "kun <br> kan slettes");
+}
