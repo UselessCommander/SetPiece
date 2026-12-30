@@ -301,6 +301,11 @@ fn everything_shares_one_history() {
     assert_eq!(project.poll().files.len(), 0, "venter, til filen er i ro");
     assert_eq!(project.poll().files, [file.clone()]);
     assert_eq!(project.poll().files.len(), 0);
+    // Opdages det først, når der rettes, bliver det nye ikke overskrevet, og brugerfladen får det stadig at vide.
+    std::fs::write(folder.path().join(&file), "<title>Blåbær &amp; Brød</title><p>bcd").unwrap();
+    assert!(project.edit("Ret", &file, |s| patch::text(s, Some(1), 0, "bc", "x")).is_err());
+    assert_eq!(project.poll().files, [file.clone()]);
+    project.undo().unwrap().unwrap();
     for _ in 0..3 {
         project.undo().unwrap().unwrap();
     }

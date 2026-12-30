@@ -54,6 +54,8 @@ pub struct Project {
     /// Set ændret én gang. Filen læses først, når den er i ro, så vi ikke får en halv fil.
     waiting: HashMap<String, Option<Stamp>>,
     listed: Vec<String>,
+    /// Ændret udefra og opdaget midt i en rettelse. Meldes ved næste `poll`.
+    found: Vec<String>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -104,6 +106,7 @@ impl Project {
             stamps: HashMap::new(),
             waiting: HashMap::new(),
             listed: Vec::new(),
+            found: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
         };
@@ -191,6 +194,7 @@ impl Project {
         let known = self.text(file)?.to_string();
         if self.bytes(file).ok().as_deref() != Some(known.as_bytes()) {
             self.adopt(file);
+            self.found.push(file.to_string());
             return Err(format!("{file} er lige ændret i et andet program. Den nye udgave vises nu, og din rettelse er ikke gemt. Prøv igen."));
         }
         Ok(known)
@@ -300,7 +304,7 @@ impl Project {
 
     /// Kaldes jævnligt.
     pub fn poll(&mut self) -> Outside {
-        let mut out = Outside::default();
+        let mut out = Outside { files: std::mem::take(&mut self.found), screens: false };
         let known: Vec<String> = self.files.keys().cloned().collect();
         for file in known {
             let now = self.stamp(&file);

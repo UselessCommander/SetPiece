@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Placed } from './api'
 import type { Layer } from './ask'
-import { kind, layerName, pathTo } from './layers'
+import { kind, layerName, pathTo } from './tree'
 
 type Props = {
   screens: Placed[]

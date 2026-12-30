@@ -552,7 +552,9 @@ fn draft(state: State<AppState>, file: String, base: String, text: Option<String
 #[tauri::command(async)]
 fn type_code(state: State<AppState>, file: String, base: String, text: String) -> Result<After> {
     is_code(&file)?;
-    let done = edit(&state, "Ret kode", &file, |source| editor::typed(source, &base, &text))?;
+    let save = || edit(&state, "Ret kode", &file, |source| editor::typed(source, &base, &text));
+    // Er filen ændret udefra i mellemtiden, kendes den nye udgave nu, og editoren får besked om de to udgaver.
+    let done = save().or_else(|_| save())?;
     let mut drafts = state.drafts.lock().unwrap();
     if drafts.get(&file).is_some_and(|(_, t)| *t == text) {
         drafts.remove(&file);

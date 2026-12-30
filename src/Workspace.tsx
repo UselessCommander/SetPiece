@@ -6,7 +6,7 @@ import { Code } from './Code'
 import { Compare } from './Compare'
 import { Design } from './Design'
 import { Layers, shortName } from './Layers'
-import { choose, kind, pathTo } from './layers'
+import { choose, kind, pathTo } from './tree'
 import { type Frames, measureZoom } from './measure'
 import { convertPrompt, mockupPrompt } from './prompts'
 import { Screen } from './Screen'
@@ -19,6 +19,12 @@ type Note = { text: string; action?: { label: string; run: () => void } }
 type At = { x: number; y: number }
 const PHONE = { bredde: 390, hoejde: 844 }
 const COMPUTER = { bredde: 1440, hoejde: 900 }
+
+/** Er teksten lys, skal feltet, den skrives i, være mørkt. */
+const isLight = (colour: string) => {
+  const [r = 0, g = 0, b = 0] = colour.match(/[\d.]+/g)?.map(Number) ?? []
+  return r * 0.3 + g * 0.59 + b * 0.11 > 150
+}
 
 export function Workspace({ first, recovered, onClose }: { first: Info; recovered: boolean; onClose: () => void }) {
   const [info, setInfo] = useState(first)
@@ -83,6 +89,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       put(writer.current, selected.file, text.rect)
       const s = selected.found.styles
       Object.assign(writer.current.style, {
+        background: isLight(selected.found.color) ? '#1d2925' : '#fff',
         fontSize: `${parseFloat(s['font-size']) * z}px`, fontWeight: s['font-weight'], textAlign: s['text-align'], color: selected.found.color,
         lineHeight: s['line-height'] === 'normal' ? 'normal' : `${parseFloat(s['line-height']) * z}px`, minWidth: `${Math.max(60, text.rect.w * z + 24)}px`, minHeight: `${text.rect.h * z + 4}px`,
       })
@@ -522,7 +529,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const goto = useMemo(() => (selected?.found.id != null && selected.found.origin !== 'js' ? { file: selected.file, id: selected.found.id } : null), [selected?.file, selected?.found.id])
   const pickFromCode = useCallback((file: string, id: number) => {
     const now = latest.current.selected
-    if (now?.file !== file || now.found.id !== id) void pickKey(file, `i${id}`, true)
+    // <style> og andet, der ikke kan ses, bliver ikke markeret.
+    if ((now?.file !== file || now.found.id !== id) && pathTo(latest.current.trees[file] ?? [], `i${id}`).length) void pickKey(file, `i${id}`, true)
   }, [pickKey])
   const text = writing && selected?.found.texts[writing.index]
 

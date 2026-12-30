@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { type After, api, type RuleInfo } from './api'
 import { ask, checkHome, checkWinner, type Found, type FoundText, type Home, type Winner } from './ask'
-import { kind } from './layers'
+import { kind } from './tree'
 
 type Run = (work: Promise<After | null>) => Promise<void>
 type Source = { property: string; winner: Winner; info: RuleInfo | null }
