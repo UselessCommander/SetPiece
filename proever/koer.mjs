@@ -54,10 +54,13 @@ want(freeze?.saved && freeze?.undo && !freeze?.silent?.length, `Frossen skærm: 
 const code = await run('kode', 240, (r) => r.reports)
 want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
 await run('zoom', 80, (r) => r.frames)
-for (const kind of ['skarp', 'skarp-direkte']) {
-  await run(kind, 40, (r) => r.klar, true)
-  try { console.log(`Skarphed: ${JSON.stringify(sharpness(join(out, `${kind}.png`)))}`) } catch (e) { console.log(`Ingen måling: ${e}`) }
-}
+const zoomed = await run('skarp', 40, (r) => r.klar, true)
+want(zoomed?.klik === 'h1', `Klik ved høj zoom ramte ${zoomed?.klik}`)
+try {
+  const found = sharpness(join(out, 'skarp.png'))
+  console.log(`Skarphed: ${JSON.stringify(found)}`)
+  want(found.kanter > 500 && found.skarpe > 80, `Teksten er sløret ved 200 %: ${JSON.stringify(found)}`)
+} catch (e) { want(false, `Skarphed kunne ikke måles: ${e}`) }
 
 for (const p of problems) console.log(`::error::${p.replaceAll('\n', ' ')}`)
 if (!problems.length) console.log('\nAlle prøver bestod.')

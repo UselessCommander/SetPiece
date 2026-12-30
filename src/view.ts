@@ -5,10 +5,8 @@ export type View = { x: number; y: number; z: number }
 /** Lærredet, som det er lige nu. Prøverne bruger det til at zoome på samme måde som en bruger. */
 export const canvas = {
   move: (_: View) => {},
-  /** Mens der zoomes, strækkes det færdige billede. Når der er ro, tegnes alt skarpt igen. */
-  stretch: false,
   /** Skærme uden for vinduet bliver ikke tegnet. */
-  cull: true,
+  cull: false,
 }
 const [SMALLEST, LARGEST] = [0.02, 8]
 export const clampZoom = (z: number) => Math.min(LARGEST, Math.max(SMALLEST, z))
@@ -26,3 +24,9 @@ export function fit(screens: Placed[], width: number, height: number): View {
   const z = clampZoom(Math.min((width - 80) / (right - left), (height - 80) / (bottom - top)))
   return { z, x: (width - (right - left) * z) / 2 - left * z, y: (height - (bottom - top) * z) / 2 - top * z }
 }
+
+/**
+ * WebKit tegner lag i 100 % og strækker dem, så tekst bliver sløret ved høj zoom (WebKit-fejl 27684). På Mac forstørrer
+ * vi derfor hele siden, så alt bliver tegnet i høj opløsning, og skalerer appen tilsvarende ned. Så er kun opløsningen ændret.
+ */
+export const sharpFactor = (z: number) => (z > 1 && navigator.userAgent.includes('Macintosh') ? z : 1)

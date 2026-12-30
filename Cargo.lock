@@ -2474,6 +2474,8 @@ version = "0.0.1"
 dependencies = [
  "getrandom 0.3.4",
  "kode",
+ "objc2-foundation",
+ "objc2-web-kit",
  "percent-encoding",
  "serde",
  "serde_json",

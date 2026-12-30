@@ -4,7 +4,7 @@ import { ask, checkFound, type Found } from './ask'
 import { type Frames, measureZoom } from './measure'
 import { Panel } from './Panel'
 import { Screen } from './Screen'
-import { canvas, fit, type View, zoomAt } from './view'
+import { canvas, fit, sharpFactor, type View, zoomAt } from './view'
 
 export type Selected = { file: string; found: Found }
 
@@ -19,8 +19,10 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const [zoom, setZoom] = useState(1)
   const [frames, setFrames] = useState<Frames | null>(null)
 
+  const app = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const world = useRef<HTMLDivElement>(null)
+  const names = useRef<HTMLDivElement>(null)
   const mark = useRef<HTMLDivElement>(null)
   const view = useRef<View>({ x: 0, y: 0, z: 1 })
   const windows = useRef(new Map<string, Window>())
@@ -45,7 +47,11 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const move = useCallback((next: View) => {
     view.current = next
     if (world.current) world.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.z})`
-    world.current?.style.setProperty('--z', String(next.z))
+    // Navnene har fast størrelse og flyttes hver for sig. Så skal de ikke tegnes om.
+    latest.current.screens.forEach((s, i) => {
+      const el = names.current?.children[i] as HTMLElement | undefined
+      if (el) el.style.transform = `translate(${next.x + s.x * next.z}px, ${next.y + s.y * next.z}px)`
+    })
     if (canvas.cull && world.current) {
       const r = area.current!
       const shown = world.current.querySelectorAll<HTMLElement>('.screen')
@@ -56,27 +62,39 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
         if (shown[i] && shown[i].style.visibility !== visibility) shown[i].style.visibility = visibility
       })
     }
-    if (world.current && canvas.stretch) world.current.style.willChange = 'transform'
     drawMark()
     clearTimeout(settled.current)
     settled.current = window.setTimeout(() => {
-      if (world.current) world.current.style.willChange = ''
+      if (sharpFactor(next.z) !== (visualViewport?.scale ?? 1)) void api.sharpen(sharpFactor(next.z))
       setZoom(next.z)
     }, 120)
   }, [drawMark])
   canvas.move = move
-  const size = () => area.current!.getBoundingClientRect()
+  const size = () => ({ width: area.current!.clientWidth, height: area.current!.clientHeight })
+  /** Musens sted på lærredet. Er siden forstørret for skarphedens skyld, regnes det med. */
+  const point = (e: { clientX: number; clientY: number }) => {
+    const r = area.current!.getBoundingClientRect()
+    const k = area.current!.clientWidth / r.width
+    return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }
+  }
+  useEffect(() => {
+    const seen = window.visualViewport
+    const undo = () => { if (app.current) app.current.style.transform = seen && seen.scale > 1 ? `scale(${1 / seen.scale})` : '' }
+    seen?.addEventListener('resize', undo)
+    return () => seen?.removeEventListener('resize', undo)
+  }, [])
   const showAll = useCallback(() => move(fit(latest.current.screens, size().width, size().height)), [move])
   useEffect(showAll, [showAll])
   useEffect(drawMark, [selected, screens, drawMark])
+  useEffect(() => move(view.current), [screens, move])
 
   useEffect(() => {
     const el = area.current!
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
-      const r = el.getBoundingClientRect()
+      const at = point(e)
       const unit = e.deltaMode === 1 ? 16 : 1
-      if (e.ctrlKey || e.metaKey) move(zoomAt(view.current, e.clientX - r.left, e.clientY - r.top, Math.exp(-Math.max(-24, Math.min(24, e.deltaY * unit)) * 0.01)))
+      if (e.ctrlKey || e.metaKey) move(zoomAt(view.current, at.x, at.y, Math.exp(-Math.max(-24, Math.min(24, e.deltaY * unit)) * 0.01)))
       else move({ ...view.current, x: view.current.x - (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit, y: view.current.y - (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * unit })
     }
     // Safaris motor sender knib på trackpad som egne hændelser.
@@ -86,8 +104,8 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
       e.preventDefault()
       if (e.type === 'gesturestart') begun = view.current.z
       else {
-        const r = el.getBoundingClientRect()
-        move(zoomAt(view.current, e.clientX - r.left, e.clientY - r.top, (begun * e.scale) / view.current.z))
+        const at = point(e)
+        move(zoomAt(view.current, at.x, at.y, (begun * e.scale) / view.current.z))
       }
     }
     el.addEventListener('wheel', wheel, { passive: false })
@@ -100,9 +118,8 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
 
   // ---------- Markering ----------
 
-  const pick = useCallback(async (clientX: number, clientY: number) => {
-    const r = size()
-    const [px, py] = [(clientX - r.left - view.current.x) / view.current.z, (clientY - r.top - view.current.y) / view.current.z]
+  const pick = useCallback(async (at: { x: number; y: number }) => {
+    const [px, py] = [(at.x - view.current.x) / view.current.z, (at.y - view.current.y) / view.current.z]
     const screen = [...latest.current.screens].reverse().find((s) => px >= s.x && py >= s.y && px < s.x + s.bredde && py < s.y + s.hoejde)
     if (!screen) return setSelected(null)
     try {
@@ -116,9 +133,9 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
     if (e.button !== 0 && e.button !== 1) return
     e.preventDefault()
     ;(document.activeElement as HTMLElement | null)?.blur?.()
-    if (e.button === 0 && !space.current) return void pick(e.clientX, e.clientY)
-    const [from, x, y] = [view.current, e.clientX, e.clientY]
-    const drag = (m: PointerEvent) => move({ ...from, x: from.x + m.clientX - x, y: from.y + m.clientY - y })
+    if (e.button === 0 && !space.current) return void pick(point(e))
+    const [from, begun] = [view.current, point(e)]
+    const drag = (m: PointerEvent) => move({ ...from, x: from.x + point(m).x - begun.x, y: from.y + point(m).y - begun.y })
     const up = () => { removeEventListener('pointermove', drag); removeEventListener('pointerup', up) }
     addEventListener('pointermove', drag)
     addEventListener('pointerup', up)
@@ -207,11 +224,13 @@ export function App({ first, recovered, folder }: { first: Placed[]; recovered: 
   const toggle = (file: string) => setOff((old) => { const next = new Set(old); if (!next.delete(file)) next.add(file); return next })
 
   return (
-    <div className="app">
+    <div className="app" ref={app}>
       <div className="area" ref={area} onPointerDown={down}>
         <div className="world" ref={world}>
           {list}
-          {screens.map((s) => <div key={s.fil} className="name" style={{ left: s.x, top: s.y }}><span>{s.fil.replace('skaerme/', '')} · {s.bredde} × {s.hoejde}{off.has(s.fil) && ' · JS fra'}</span></div>)}
+        </div>
+        <div className="names" ref={names}>
+          {screens.map((s) => <div key={s.fil} className="name"><span>{s.fil.replace('skaerme/', '')} · {s.bredde} × {s.hoejde}{off.has(s.fil) && ' · JS fra'}</span></div>)}
         </div>
         <div className="mark" ref={mark} hidden data-js={selected?.found.origin !== 'fil'}>{selected && <b>{selected.found.origin === 'js' ? 'Laves af JS' : selected.found.tag}</b>}</div>
         {message && <div className="message" role="status">{message}<button onClick={() => setMessage('')}>Luk</button></div>}

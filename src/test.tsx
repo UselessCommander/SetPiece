@@ -175,7 +175,7 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
       }
       return void (await api.done({ ...base, outcome: 'skærmene kom ikke igen', saved: false, silent }))
     }
-    if (kind === 'zoom' || kind.startsWith('skarp')) {
+    if (kind === 'zoom' || kind === 'skarp') {
       root.render(<App first={screens} recovered={false} folder={folder} />)
       await wait(9000)
       const area = document.querySelector('.area')!.getBoundingClientRect()
@@ -184,20 +184,20 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
         const frames: Record<string, unknown> = {}
         const measure = async (name: string) => { await wait(600); frames[name] = await measureZoom(canvas.move, start, area.width, area.height, 5) }
         const all = document.querySelectorAll<HTMLElement>('.screen')
+        const each = (selector: string, change: (el: HTMLElement) => void) => document.querySelectorAll<HTMLElement>(selector).forEach(change)
         await measure('normal')
+        canvas.cull = true
+        await measure('skjulUsynlige')
         canvas.cull = false
         all.forEach((el) => (el.style.visibility = ''))
-        await measure('ogUsynlige')
-        canvas.stretch = true
-        await measure('strakt')
-        canvas.stretch = false
-        all.forEach((el, i) => { if (i > 4) el.style.display = 'none' })
-        await measure('kunFem')
+        each('.name', (el) => (el.style.display = 'none'))
+        await measure('udenNavne')
+        each('.screen iframe', (el) => (el.style.willChange = 'auto'))
+        await measure('udenLag')
         all.forEach((el) => (el.style.display = 'none'))
         await measure('tomt')
         return void (await api.done({ ...base, screens: screens.length, area: [area.width, area.height], frames }))
       }
-      canvas.stretch = kind === 'skarp'
       // Zoomer ind på en skærm, som en bruger ville. Billedet bliver taget udefra bagefter.
       const s = screens[0]
       for (let i = 1; i <= 30; i++) {
@@ -206,16 +206,17 @@ export async function runTests(kind: string, root: Root, screens: Placed[], fold
         await wait(16)
       }
       await wait(200)
-      if (kind === 'skarp-zoom') {
-        // Den anden vej: Skærmen lægges ud i den rigtige størrelse i stedet for at blive strakt.
-        const world = document.querySelector<HTMLElement>('.world')!
-        world.style.transform = 'translate(20px, 20px)'
-        document.querySelectorAll<HTMLElement>('.screen, .name').forEach((el, n) => { if (n) el.hidden = true })
-        document.querySelector<HTMLElement>('.screen')!.style.setProperty('zoom', '2')
-        await wait(500)
-      }
+      // Et klik midt på overskriften skal stadig ramme den.
+      const h1 = ((await ask(document.querySelector('iframe')!.contentWindow, 'all')) as unknown[]).map((v) => checkFound(v)!).find((e) => e.tag === 'h1')!
+      const r = document.querySelector('.area')!.getBoundingClientRect()
+      const k = r.width / document.querySelector('.area')!.clientWidth
+      const [x, y] = [20 + (h1.rect.x + 5) * 2, 20 + (h1.rect.y + h1.rect.h / 2) * 2]
+      document.querySelector('.area')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + x * k, clientY: r.top + y * k }))
+      await wait(400)
+      const hit = document.querySelector('.mark')?.textContent
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       const inner = checkFound(await ask(document.querySelector('iframe')!.contentWindow, 'describe', { id: 0 }))
-      return void (await api.done({ ...base, klar: true, bredde: inner?.rect.w }, false))
+      return void (await api.done({ ...base, klar: true, klik: hit, forstoerret: visualViewport?.scale, indre: [innerWidth, innerHeight], areal: document.querySelector('.area')!.clientWidth, bredde: inner?.rect.w }, false))
     }
     await api.done({ ...base, fejl: `Ukendt prøve: ${kind}` })
   } catch (e) {

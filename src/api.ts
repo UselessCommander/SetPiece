@@ -17,6 +17,7 @@ export const api = {
   line: (file: string, id: number) => invoke<[number, string]>('line_of_element', { file, id }),
   paste: (text: string) => invoke<string>('paste_screen', { text }),
   save: (screens: Placed[]) => invoke('save_layout', { screens }),
+  sharpen: (factor: number) => invoke('sharpen', { factor }),
   pulse: () => invoke('pulse'),
   replaceWindow: () => invoke('replace_window'),
   done: (report: unknown, close = true) => invoke('test_done', { report: JSON.stringify(report, null, 1), close }),

@@ -277,6 +277,27 @@ fn replace_window(app: AppHandle) {
     std::thread::spawn(move || guard::replace_window(&app));
 }
 
+/// Kun Mac: tegner alt i højere opløsning. Se `sharpFactor` i view.ts.
+#[tauri::command]
+fn sharpen(window: tauri::WebviewWindow, factor: f64) -> Result<()> {
+    if !(1.0..=8.0).contains(&factor) {
+        return Err("Ugyldig forstørrelse.".into());
+    }
+    #[cfg(target_os = "macos")]
+    return window
+        .with_webview(move |view| {
+            // `inner` er vinduets WKWebView, og `with_webview` kører på hovedtråden.
+            let view = unsafe { &*view.inner().cast::<objc2_web_kit::WKWebView>() };
+            unsafe { view.setMagnification_centeredAtPoint(factor, objc2_foundation::NSPoint::new(0.0, 0.0)) };
+        })
+        .map_err(|e| e.to_string());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
 /// Er skærmens kode nået herind, er isoleringen brudt. Bruges af den ondsindede testside.
 #[tauri::command]
 fn canary() -> String {
@@ -297,7 +318,7 @@ fn main() {
             std::thread::spawn(move || responder.respond(protocol::respond(&app.state::<AppState>(), &request)));
         })
         .invoke_handler(tauri::generate_handler![
-            start, screen_url, screen_closed, edit_text, rule_info, edit_rule, edit_element, step, line_of_element, paste_screen, save_layout, pulse, replace_window, test_done, canary
+            start, screen_url, screen_closed, edit_text, rule_info, edit_rule, edit_element, step, line_of_element, paste_screen, save_layout, pulse, replace_window, sharpen, test_done, canary
         ])
         .setup(|app| {
             guard::open_window(app.handle())?;

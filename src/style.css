@@ -1,13 +1,15 @@
 :root { font: 13px/1.45 system-ui, sans-serif; color: #e9e6dd; background: #14201c; --line: #2c3f38; --accent: #ff7a4d; }
 * { box-sizing: border-box; }
 html, body, #root, .app { height: 100%; margin: 0; }
-.app { display: grid; grid-template-columns: 1fr 320px; overflow: hidden; }
+html { overflow: hidden; }
+.app { display: grid; transform-origin: 0 0; grid-template-columns: 1fr 320px; overflow: hidden; }
 .area { position: relative; overflow: hidden; background: #dfe3dc; cursor: default; touch-action: none; user-select: none; -webkit-user-select: none; }
 .world { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .screen { position: absolute; background: #fff; box-shadow: 0 0 0 1px #0002; }
-.screen iframe { position: absolute; inset: 0; border: 0; pointer-events: none; background: #fff; }
-.name { position: absolute; width: 0; height: 0; }
-.name span { position: absolute; bottom: 6px; left: 0; white-space: nowrap; color: #44524c; transform: scale(calc(1 / var(--z, 1))); transform-origin: 0 100%; }
+.screen iframe { position: absolute; inset: 0; border: 0; pointer-events: none; background: #fff; will-change: transform; }
+.names { position: absolute; left: 0; top: 0; pointer-events: none; }
+.name { position: absolute; left: 0; top: 0; will-change: transform; }
+.name span { position: absolute; bottom: 6px; left: 0; white-space: nowrap; color: #44524c; }
 .mark { position: absolute; outline: 2px solid #0a7d5c; pointer-events: none; }
 .mark b { position: absolute; left: -2px; top: 100%; background: #0a7d5c; color: #fff; padding: 1px 6px; font-weight: 500; white-space: nowrap; }
 .mark[data-js='true'] { outline-style: dashed; outline-color: #a33b8f; }
