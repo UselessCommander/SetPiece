@@ -174,6 +174,15 @@
     return el?.isConnected ? el : null
   }
 
+  /** Numrene i elementet: det sidste inde i det, og det første efter det. Rust ser, om filen siger det samme. */
+  function reach(el) {
+    const id = idOf(el)
+    const inside = new Set([el, ...el.querySelectorAll(`[${ID}]`)].map(idOf))
+    let next = null
+    for (const other of document.querySelectorAll(`[${ID}]`)) { const n = idOf(other); if (n > id && !inside.has(n) && (next === null || n < next)) next = n }
+    return { last: Math.max(...inside), next }
+  }
+
   function describe(el) {
     const all = texts()
     const range = document.createRange()
@@ -181,6 +190,7 @@
     return {
       key: keyOf(el),
       id: idOf(el),
+      ...(idOf(el) === null ? {} : reach(el)),
       origin: origin(el),
       tag: el.tagName.toLowerCase(),
       classes: el.getAttribute('class') ?? '',
@@ -413,6 +423,120 @@
     insert('insertText', (e.clipboardData?.getData('text/plain') ?? '').replace(/\s*[\r\n]+\s*/g, ' '))
   }, true)
 
+  // ---------- Flyt elementer ----------
+
+  // Mens der trækkes, følger elementet musen. Det sker kun i visningen, og filen ændres først, når der slippes.
+  const LIFT = 'data-sp-loeft'
+  const lifting = document.createElement('style')
+  function lift({ keys, dx, dy, plain }) {
+    const els = keys.flatMap((k) => byKey(String(k)) ?? [])
+    for (const el of document.querySelectorAll(`[${LIFT}]`)) if (!els.includes(el)) el.removeAttribute(LIFT)
+    for (const el of els) el.setAttribute(LIFT, '')
+    lifting.textContent = els.length ? `[${LIFT}]{translate:${Number(dx)}px ${Number(dy)}px!important;transition:none!important;will-change:translate!important;pointer-events:none!important;${plain ? '' : 'opacity:.7!important;z-index:2147483000!important'}}[${LIFT}] *{pointer-events:none!important}` : ''
+    if (!lifting.isConnected) (document.head ?? document.documentElement).append(lifting)
+    return true
+  }
+
+  const free = (el) => /^(absolute|fixed)$/.test(getComputedStyle(el).position)
+  const real = (r) => r.width > 0 && r.height > 0
+  const HOME = { LI: /^(UL|OL|MENU)$/, TR: /^(TBODY|THEAD|TFOOT)$/, TD: /^TR$/, TH: /^TR$/, DT: /^DL$/, DD: /^DL$/, TBODY: /^TABLE$/, THEAD: /^TABLE$/, TFOOT: /^TABLE$/, OPTION: /^(SELECT|OPTGROUP)$/ }
+  const BOX = /^(DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|NAV|ASIDE|FORM|FIELDSET|FIGURE|BODY|LI|TD|TH|DD|DETAILS|DIALOG|BLOCKQUOTE)$/
+  const fits = (box, els) => (origin(box) === 'fil' || box === document.body) && !hasText(box) && els.every((el) => (HOME[el.tagName] ?? BOX).test(box.tagName))
+  /** De søskende, noget kan sættes ved siden af. */
+  const row = (box, els) => layers(box).filter((k) => !els.includes(k) && origin(k) === 'fil' && real(k.getBoundingClientRect()) && !free(k))
+
+  function sideways(box, kid, kids) {
+    const s = getComputedStyle(box)
+    if (s.display.includes('flex')) return s.flexDirection.startsWith('row')
+    if (s.display.includes('grid')) return s.gridTemplateColumns.trim().split(/\s+/).length > 1
+    if (getComputedStyle(kid).display.startsWith('inline')) return true
+    const a = kid.getBoundingClientRect()
+    return kids.some((k) => { const b = k.getBoundingClientRect(); return k !== kid && (b.left >= a.right || b.right <= a.left) && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2 })
+  }
+  const backwards = (box, across) => {
+    const s = getComputedStyle(box)
+    const turned = s.display.includes('flex') && s.flexDirection.endsWith('reverse')
+    return turned !== (across && s.direction === 'rtl')
+  }
+  function beside(box, els, ref, after, line) {
+    const now = layers(box)
+    const next = now.filter((k) => !els.includes(k))
+    next.splice(next.indexOf(ref) + (after ? 1 : 0), 0, ...els)
+    return { key: keyOf(ref), id: idOf(ref), ...reach(ref), side: after ? 'efter' : 'foer', line, box: boxOf(box), same: next.length === now.length && next.every((k, i) => k === now[i]) }
+  }
+  const boxOf = (el) => box(el.getBoundingClientRect())
+
+  /** Hvor det, der trækkes i, skal ind, hvis der slippes her. */
+  function spot({ x, y, keys, deep }) {
+    const els = keys.flatMap((k) => byKey(String(k)) ?? [])
+    const under = document.elementFromPoint(x, y)
+    if (!els.length || !under || !document.body) return null
+    const parent = els[0].parentElement
+    const up = []
+    for (let el = under; el && el !== document.documentElement; el = el.parentElement) if (!els.some((e) => e.contains(el))) up.push(el)
+    const open = up.filter((el) => fits(el, els))
+    // Søskende bytter plads. Ind i en af dem kommer man, når den er tom, eller med Cmd/Ctrl.
+    const empty = open.find((el) => el !== parent && !layers(el).some((k) => !els.includes(k)))
+    const alike = parent.className && open.find((el) => el.tagName === parent.tagName && el.className === parent.className)
+    // Lidt ved siden af tæller også. Ellers er det let at tabe elementet ud af rækken.
+    const p = parent.getBoundingClientRect()
+    const home = x > p.left - 16 && x < p.right + 16 && y > p.top - 16 && y < p.bottom + 16
+    const into = (deep ? open[0] : empty ?? (home ? parent : alike)) ?? open[0]
+    if (!into) return null
+    const kids = row(into, els)
+    if (!kids.length) return origin(into) === 'fil' && !layers(into).some((k) => !els.includes(k)) ? { key: keyOf(into), id: idOf(into), ...reach(into), side: 'i', line: null, box: boxOf(into), same: els.every((el) => el.parentElement === into) } : null
+    const far = (k) => { const r = k.getBoundingClientRect(); return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)) }
+    const ref = kids.reduce((a, b) => (far(b) < far(a) ? b : a))
+    const r = ref.getBoundingClientRect()
+    const across = sideways(into, ref, kids)
+    const past = across ? x > (r.left + r.right) / 2 : y > (r.top + r.bottom) / 2
+    const s = getComputedStyle(into)
+    const air = Math.min(12, (parseFloat(across ? s.columnGap : s.rowGap) || 0) / 2)
+    const line = across ? { x: past ? r.right + air : r.left - air, y: r.top, w: 0, h: r.height } : { x: r.left, y: past ? r.bottom + air : r.top - air, w: r.width, h: 0 }
+    return beside(into, els, ref, past !== backwards(into, across), line)
+  }
+  /** Én plads frem eller tilbage blandt søskende. `x` og `y` er pilens retning. */
+  function shuffle({ keys, x, y }) {
+    const els = keys.flatMap((k) => byKey(String(k)) ?? [])
+    const parent = els[0]?.parentElement
+    if (!parent || els.some((el) => el.parentElement !== parent)) return null
+    const all = layers(parent).filter((k) => els.includes(k) || (origin(k) === 'fil' && real(k.getBoundingClientRect()) && !free(k)))
+    const forward = (x || y) > 0 !== backwards(parent, !!x)
+    const ref = forward ? all.slice(all.indexOf(els.at(-1)) + 1).find((k) => !els.includes(k)) : all.slice(0, all.indexOf(els[0])).reverse().find((k) => !els.includes(k))
+    return ref ? beside(parent, els, ref, forward, null) : null
+  }
+  /** De værdier, der flytter et frit placeret element. Er det holdt fast i højre side, er det den, der skal rettes. */
+  function nudged({ keys, dx, dy }) {
+    return keys.flatMap((k) => {
+      const el = byKey(String(k))
+      if (!el || !free(el)) return []
+      const s = getComputedStyle(el)
+      const set = (p) => winner(el, p).from !== 'ingen'
+      return [['left', 'right', Number(dx), 'width', 'offsetLeft'], ['top', 'bottom', Number(dy), 'height', 'offsetTop']].flatMap(([a, b, by, size, offset]) => {
+        if (!by) return []
+        const [first, second] = [set(a), set(b)]
+        const list = []
+        const now = (p, spare) => (Number.isFinite(parseFloat(s[p])) ? parseFloat(s[p]) : spare)
+        if (first || !second) list.push([a, now(a, el[offset]) + by])
+        if (second && !(first && set(size))) list.push([b, now(b, 0) - by])
+        return list.map(([property, value]) => ({ key: k, property, value: `${Math.round(value)}px` }))
+      })
+    })
+  }
+  /** De elementer, en ramme rører: det yderste lag, hvor der er noget at vælge imellem. */
+  function touched({ x, y, w, h }) {
+    const area = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, ok: real(r) } }
+    let list = document.body ? layers(document.body) : []
+    for (;;) {
+      const hits = list.filter((el) => { const r = area(el); return r.ok && r.left < x + w && r.right > x && r.top < y + h && r.bottom > y })
+      const one = hits.length === 1 ? hits[0] : null
+      const r = one && area(one)
+      const around = r && r.left <= x && r.top <= y && r.right >= x + w && r.bottom >= y + h
+      if (!one || !(around || list.length === 1) || one.namespaceURI?.endsWith('svg') || !layers(one).length) return hits.map(keyOf)
+      list = layers(one)
+    }
+  }
+
   const page = () => document.scrollingElement ?? document.documentElement
   const byId = (id) => document.querySelector(`[${ID}="${Number(id)}"]`)
   const everything = () => [...document.querySelectorAll('*')]
@@ -421,6 +545,13 @@
     ping: () => true,
     hit: ({ x, y }) => hit(x, y),
     describe: ({ key }) => byKey(String(key)) && describe(byKey(String(key))),
+    rects: ({ keys }) => keys.map((k) => { const el = byKey(String(k)); return el && { key: String(k), rect: boxOf(el) } }),
+    body: () => document.body && describe(document.body),
+    lift,
+    spot,
+    shuffle,
+    nudged,
+    touched,
     winner: ({ key, property }) => byKey(String(key)) && winner(byKey(String(key)), String(property)),
     home: ({ key }) => byKey(String(key)) && home(byKey(String(key))),
     tree,

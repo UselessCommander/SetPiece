@@ -34,6 +34,8 @@ html { overflow: hidden; }
 .name[data-chosen='true'] span { color: #086a4e; font-weight: 600; }
 .mark, .over { position: absolute; pointer-events: none; outline: 2px solid var(--mark); }
 .over { outline-width: 1px; }
+.line { position: absolute; pointer-events: none; outline: 1.5px solid var(--accent); }
+.into { position: absolute; pointer-events: none; outline: 1px dashed var(--accent); }
 .mark b { position: absolute; left: -2px; top: 100%; background: var(--mark); color: #fff; padding: 1px 6px; font-weight: 500; white-space: nowrap; }
 .mark[data-js='true'] { outline: 2px dashed #a33b8f; }
 .mark[data-js='true'] b { background: #a33b8f; }

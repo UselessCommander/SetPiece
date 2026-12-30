@@ -7,6 +7,7 @@ mod settings;
 
 use kode::layout::{self, Placed};
 use kode::project::{Change, Project, Step};
+use kode::elements::{self, Pick};
 use kode::{css, editor, html, line_of, paste, patch};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
@@ -73,6 +74,8 @@ struct Changed {
     new: String,
     /// Elementer fra dette nummer flytter sig så meget.
     shift: (usize, i64),
+    /// Elementer fra det første nummer op til det andet er væk eller flyttet.
+    lost: (usize, usize),
 }
 
 #[derive(Clone, Serialize)]
@@ -106,7 +109,7 @@ fn short(text: &str) -> String {
 }
 
 fn changed(project: &mut Project, change: &Change) -> Changed {
-    let empty = Changed { file: change.file().into(), line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0) };
+    let empty = Changed { file: change.file().into(), line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0), lost: (0, 0) };
     let Change::Edit { file, patch } = change else { return empty };
     let Ok(after) = project.text(file).map(str::to_string) else { return empty };
     // Er filen rettet igen i samme trin, passer den ikke længere. Så vises kun filen.
@@ -116,8 +119,13 @@ fn changed(project: &mut Project, change: &Change) -> Changed {
         let end = patch.at + length;
         short(text[from..text[end..].find('\n').map_or(text.len(), |i| end + i)].trim_end_matches('\r'))
     };
-    let shift = if file.ends_with(".html") { editor::shift(&html::read(&before), &html::read(&after), patch) } else { (0, 0) };
-    Changed { line: line_of(&after, patch.at), before: lines(&before, patch.old.len()), after: lines(&after, patch.new.len()), old: short(&patch.old), new: short(&patch.new), shift, ..empty }
+    let (shift, lost) = if file.ends_with(".html") {
+        let (was, is) = (html::read(&before), html::read(&after));
+        (editor::shift(&was, &is, patch), editor::lost(&was, &is, patch))
+    } else {
+        ((0, 0), (0, 0))
+    };
+    Changed { line: line_of(&after, patch.at), before: lines(&before, patch.old.len()), after: lines(&after, patch.new.len()), old: short(&patch.old), new: short(&patch.new), shift, lost, ..empty }
 }
 
 fn after(state: &AppState, project: &mut Project, changes: &[Change]) -> After {
@@ -423,6 +431,7 @@ fn screens_place(state: State<AppState>, screens: Vec<Placed>, label: String) ->
 const PROPERTIES: &[&str] = &[
     "color", "background-color", "width", "height", "min-width", "max-width", "min-height", "max-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
     "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "font-size", "font-weight", "line-height", "text-align", "border-radius",
+    "left", "top", "right", "bottom",
 ];
 
 fn known(property: &str) -> Result<()> {
@@ -487,6 +496,75 @@ fn edit_rule(state: State<AppState>, screen: String, mark: String, property: Str
 fn edit_element(state: State<AppState>, file: String, id: usize, property: String, value: String, important: bool) -> Result<After> {
     known(&property)?;
     edit(&state, "Ret stil", &file, |source| patch::inline(source, id, &property, &value, important))
+}
+
+/// Flere værdier i ét trin. Mærkerne må kun pege på skærmens egen fil.
+#[tauri::command(async)]
+fn edit_styles(state: State<AppState>, file: String, list: Vec<Wish>, label: String) -> Result<After> {
+    let mut styles = Vec::new();
+    for w in list {
+        known(&w.property)?;
+        let rule = match &w.mark {
+            None => None,
+            Some(mark) => match parse_mark(mark, &file)? {
+                (_, index, false) => Some(index),
+                _ => return Err("Reglen hører ikke til skærmen.".into()),
+            },
+        };
+        styles.push(patch::Style { rule, id: w.id, property: w.property, value: w.value, important: w.important });
+    }
+    edit(&state, &label, &file, |source| patch::styles(source, &styles))
+}
+
+#[derive(Deserialize)]
+struct Wish {
+    mark: Option<String>,
+    id: usize,
+    property: String,
+    value: String,
+    important: bool,
+}
+
+// ---------- Hele elementer ----------
+
+/// Koden for hvert element, klar til udklipsholderen.
+#[tauri::command(async)]
+fn elements_code(state: State<AppState>, file: String, picks: Vec<Pick>) -> Result<Vec<String>> {
+    with(&state, |project| elements::code(project.text(&file)?, &picks))
+}
+
+#[tauri::command(async)]
+fn elements_remove(state: State<AppState>, file: String, picks: Vec<Pick>, label: String) -> Result<After> {
+    edit(&state, &label, &file, |source| elements::remove(source, &picks))
+}
+
+#[derive(Serialize)]
+struct Put {
+    /// Hvor elementerne nu står i filen.
+    ids: Vec<usize>,
+    after: After,
+}
+
+#[tauri::command(async)]
+fn elements_insert(state: State<AppState>, file: String, spot: elements::Spot, codes: Vec<String>, label: String) -> Result<Put> {
+    let mut ids = Vec::new();
+    let after = edit(&state, &label, &file, |source| {
+        let (patch, found) = elements::insert(source, &spot, &codes)?;
+        ids = found;
+        Ok(patch)
+    })?;
+    Ok(Put { ids, after })
+}
+
+#[tauri::command(async)]
+fn elements_move(state: State<AppState>, file: String, picks: Vec<Pick>, spot: elements::Spot) -> Result<Put> {
+    let mut ids = Vec::new();
+    let after = edit(&state, "Flyt", &file, |source| {
+        let (patch, found) = elements::relocate(source, &picks, &spot)?;
+        ids = found;
+        Ok(patch)
+    })?;
+    Ok(Put { ids, after })
 }
 
 #[tauri::command(async)]
@@ -595,7 +673,7 @@ fn follow(app: AppHandle) {
             if found.files.is_empty() && !found.screens {
                 continue;
             }
-            let changes = found.files.into_iter().map(|file| Changed { file, line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0) }).collect();
+            let changes = found.files.into_iter().map(|file| Changed { file, line: 1, before: String::new(), after: String::new(), old: String::new(), new: String::new(), shift: (0, 0), lost: (0, 0) }).collect();
             After { changes, info: info(&state, project) }
         };
         let _ = app.emit("udefra", news);
@@ -672,7 +750,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, project_new, project_open, project_example, project_close, project_trust, screen_url, screen_closed, screen_add, screens_remove, screens_copy,
-            screen_rename, screens_place, edit_text, edit_texts, rule_info, edit_rule, edit_element, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
+            screen_rename, screens_place, edit_text, edit_texts, rule_info, edit_rule, edit_element, edit_styles, elements_code, elements_remove, elements_insert, elements_move, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
         ])
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {

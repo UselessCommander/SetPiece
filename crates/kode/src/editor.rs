@@ -61,3 +61,15 @@ pub fn shift(before: &Html, after: &Html, patch: &Patch) -> (usize, i64) {
     let from = before.tags.iter().position(|t| t.span.start >= end).unwrap_or(before.tags.len());
     (from, after.tags.len() as i64 - before.tags.len() as i64)
 }
+
+/// Elementer i det ændrede stykke, når de er byttet ud med nogle andre. De findes ikke længere under samme nummer.
+pub fn lost(before: &Html, after: &Html, patch: &Patch) -> (usize, usize) {
+    let inside = |page: &Html, length: usize| {
+        let from = page.tags.partition_point(|t| t.span.start < patch.at);
+        (from, page.tags.partition_point(|t| t.span.start < patch.at + length).max(from))
+    };
+    let (a, b) = inside(before, patch.old.len());
+    let (c, d) = inside(after, patch.new.len());
+    let same = b - a == d - c && before.tags[a..b].iter().zip(&after.tags[c..d]).all(|(x, y)| x.name == y.name);
+    if same { (0, 0) } else { (a, b) }
+}

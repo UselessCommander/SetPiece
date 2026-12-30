@@ -5,8 +5,12 @@ export type Info = {
   name: string; folder: string; trusted: boolean; screens: Placed[]; files: string[]
   problem: string | null; undo: string | null; redo: string | null
 }
-export type Changed = { file: string; line: number; before: string; after: string; old: string; new: string; shift: [number, number] }
+export type Changed = { file: string; line: number; before: string; after: string; old: string; new: string; shift: [number, number]; lost: [number, number] }
 export type After = { changes: Changed[]; info: Info }
+/** Et element i filen: dets nummer, det sidste inde i det og det første efter det. */
+export type Pick = { id: number; last: number; next: number | null }
+export type Put = { ids: number[]; after: After }
+export type Wish = { mark: string | null; id: number; property: string; value: string; important: boolean }
 export type RuleInfo = { file: string; line: number; selector: string; value: string | null }
 export type Recent = { name: string; path: string }
 export type Start = { project: Info | null; recent: Recent[]; recovered: boolean; test: string | null }
@@ -33,6 +37,11 @@ export const api = {
   ruleInfo: (screen: string, mark: string, property: string) => invoke<RuleInfo>('rule_info', { screen, mark, property }),
   rule: (screen: string, mark: string, property: string, value: string) => invoke<After>('edit_rule', { screen, mark, property, value }),
   element: (file: string, id: number, property: string, value: string, important: boolean) => invoke<After>('edit_element', { file, id, property, value, important }),
+  styles: (file: string, list: Wish[], label: string) => invoke<After>('edit_styles', { file, list, label }),
+  codeOf: (file: string, picks: Pick[]) => invoke<string[]>('elements_code', { file, picks }),
+  cut: (file: string, picks: Pick[], label: string) => invoke<After>('elements_remove', { file, picks, label }),
+  put: (file: string, at: Pick, side: string, codes: string[], label: string) => invoke<Put>('elements_insert', { file, spot: { at, side }, codes, label }),
+  move: (file: string, picks: Pick[], at: Pick, side: string) => invoke<Put>('elements_move', { file, picks, spot: { at, side } }),
   step: (back: boolean) => invoke<After | null>('step', { back }),
 
   place_of: (file: string, id: number) => invoke<{ line: number; code: string; from: number; to: number }>('element', { file, id }),

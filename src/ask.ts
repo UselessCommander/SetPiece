@@ -6,6 +6,9 @@ export type Found = {
   /** `i12` er starttag 12 i filen. `j3` findes kun, mens siden vises. */
   key: string
   id: number | null
+  /** Det sidste nummer inde i elementet og det første efter det. */
+  last: number
+  next: number | null
   /** `fil`: står i HTML-filen. `js`: lavet af JavaScript. `flere`: samme kode er på siden flere gange. */
   origin: 'fil' | 'js' | 'flere' | 'usynlig'
   tag: string
@@ -83,10 +86,30 @@ export function checkFound(v: unknown): Found | null {
   if (f.styles && typeof f.styles === 'object') for (const [name, value] of Object.entries(f.styles).slice(0, 60)) styles[name.slice(0, 40)] = text(value)
   return {
     key: checkKey(f.key) ?? '', styles,
-    id, origin: id === null && origin !== 'usynlig' ? 'js' : origin, tag: text(f.tag, 60), classes: text(f.classes), rect: box(f.rect), color: text(f.color, 80), background: text(f.background, 80),
+    id, last: count(f.last) ?? id ?? 0, next: count(f.next), origin: id === null && origin !== 'usynlig' ? 'js' : origin, tag: text(f.tag, 60), classes: text(f.classes), rect: box(f.rect), color: text(f.color, 80), background: text(f.background, 80),
     texts: (Array.isArray(f.texts) ? f.texts.slice(0, 200) : []).map((t) => ({ text: text(t?.text, 1e6), js: t?.js === true, rect: box(t?.rect), after: count(t?.after), ordinal: count(t?.ordinal) ?? 1e9 })),
   }
 }
+
+export const checkKeys = checkChain
+export function checkRects(v: unknown): Map<string, Box> {
+  return new Map((Array.isArray(v) ? v.slice(0, 500) : []).flatMap((r) => { const key = checkKey(r?.key); return key ? [[key, box(r.rect)] as const] : [] }))
+}
+
+/** Hvor noget skal ind: før, efter eller inde i et element. */
+export type Target = { at: { id: number; last: number; next: number | null }; side: 'foer' | 'efter' | 'i'; line: Box | null; box: Box; same: boolean }
+export function checkSpot(v: unknown): Target | null {
+  const s = v as Record<string, unknown> | null
+  const [id, last] = [count(s?.id), count(s?.last)]
+  if (!s || id === null || last === null || !['foer', 'efter', 'i'].includes(s.side as string)) return null
+  return { at: { id, last, next: count(s.next) }, side: s.side as Target['side'], line: s.line ? box(s.line) : null, box: box(s.box), same: s.same === true }
+}
+
+export type Nudge = { key: string; property: string; value: string }
+export const checkNudges = (v: unknown): Nudge[] => (Array.isArray(v) ? v.slice(0, 2000) : []).flatMap((n) => {
+  const key = checkKey(n?.key)
+  return key && ['left', 'top', 'right', 'bottom'].includes(n.property) && /^-?\d{1,6}px$/.test(n.value) ? [{ key, property: n.property, value: n.value }] : []
+})
 
 /** Hvad der skete, da der blev trykket på en tekst for at skrive i den. */
 export function checkWrite(v: unknown): { key: string; why: string; text: string } | null {

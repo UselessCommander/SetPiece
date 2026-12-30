@@ -82,6 +82,27 @@ const real = await run('klik', 60, (r) => r.faerdig, true, async (now, i) => {
   } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
 })
 want(real?.rettet, `Dobbeltklik og skriv: ${JSON.stringify(real)}`)
+const many = await run('flere', 120, (r) => r.steps)
+want(many?.wrong?.length === 0, `Flere elementer: ${JSON.stringify(many?.wrong ?? many)}`)
+// Rigtig mus: klik ned til et kort, træk det hen bag de andre, og kopiér det med tastaturet.
+let pulled = false
+const hand = await run('traek', 60, (r) => r.faerdig, true, async (now, i) => {
+  try {
+    if (!now?.fra) return mouse.move(500 + (i % 5) * 7, 400)
+    if (pulled) return
+    pulled = true
+    mouse.click(...now.tomt, 1)
+    await sleep(1000)
+    mouse.click(...now.fra, 2)
+    await sleep(1500)
+    mouse.drag(...now.fra, ...now.til)
+    await sleep(3000)
+    mouse.shortcut('c')
+    await sleep(800)
+    mouse.shortcut('v')
+  } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
+})
+want(hand?.flyttet && hand?.kopieret, `Træk og kopiér: ${JSON.stringify(hand)}`)
 const code = await run('kode', 480, (r) => r.reports)
 want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
 const box = await run('ramme', 40, (r) => 'passer' in r)

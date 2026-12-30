@@ -135,12 +135,12 @@ const withUnit = (property: string, value: string) => (/^-?[\d.]+$/.test(value) 
 const tidy = (property: string, value: string) => (isColour(property) ? hex(value) ?? (value === 'rgba(0, 0, 0, 0)' ? 'ingen' : value) : value.replace(/(\.\d\d)\d+/g, '$1').replace(/^normal$/, 'normal'))
 
 type ValueProps = {
-  label: string; property: string; shown: string; sources: Source[]; ready: boolean
+  label: string; property: string; shown: string; /** De markerede har ikke samme værdi. */ mixed?: boolean; sources: Source[]; ready: boolean
   onSave: (property: string, value: string) => void
   onVariable: (source: Source, value: string) => void
 }
 
-function Value({ label, property, shown, sources, ready, onSave, onVariable }: ValueProps) {
+export function Value({ label, property, shown, mixed, sources, ready, onSave, onVariable }: ValueProps) {
   const now = tidy(property, shown)
   const [value, setValue] = useState(now)
   const [viaVariable, setViaVariable] = useState(false)
@@ -185,7 +185,7 @@ function Value({ label, property, shown, sources, ready, onSave, onVariable }: V
       <label title={from}>{label}
         <span className="row">
           {isColour(property) && <input ref={picker} type="color" aria-label={`Vælg ${label.toLowerCase()}farve`} value={hex(value.startsWith('#') ? shown : shown) ?? '#ffffff'} onChange={() => {}} disabled={!ready} />}
-          <input value={value} disabled={!ready} spellCheck={false} onChange={(e) => setValue(e.target.value)} onKeyDown={key} onBlur={() => save(value)} />
+          <input value={value} placeholder={mixed ? 'Blandet' : undefined} disabled={!ready} spellCheck={false} onChange={(e) => setValue(e.target.value)} onKeyDown={key} onBlur={() => save(value)} />
         </span>
       </label>
       {isColour(property) && from && <small className="where">{from}</small>}

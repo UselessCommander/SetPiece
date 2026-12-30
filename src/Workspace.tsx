@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type After, api, type Changed, type Info, type Placed } from './api'
-import { ask, checkChain, checkFound, checkTree, checkWrite, checkWritten, type Found, type Layer } from './ask'
+import { type After, api, type Changed, type Info, type Pick, type Placed, type Put } from './api'
+import { ask, checkChain, checkFound, checkKeys, checkNudges, checkRects, checkSpot, checkTree, checkWrite, checkWritten, type Found, type Layer, type Target } from './ask'
 import { Code } from './Code'
 import { Compare } from './Compare'
 import { Design } from './Design'
@@ -11,9 +11,10 @@ import { type Frames, measureZoom } from './measure'
 import { convertPrompt, mockupPrompt } from './prompts'
 import { Screen } from './Screen'
 import { ScreenPanel } from './ScreenPanel'
+import { inOrder, pickOf, type Sel, whyNot, wishes } from './selection'
+import { Several } from './Several'
 import { canvas, fit, sharpFactor, type View, zoomAt } from './view'
 
-type Selected = { file: string; found: Found }
 type Tool = 'markér' | 'skærm' | 'hånd'
 type Note = { text: string; action?: { label: string; run: () => void } }
 type At = { x: number; y: number }
@@ -34,7 +35,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const [revisions, setRevisions] = useState<Record<string, number>>({})
   const [loads, setLoads] = useState<Record<string, number>>({})
   const [trees, setTrees] = useState<Record<string, Layer[]>>({})
-  const [selected, setSelected] = useState<Selected | null>(null)
+  /** Det første er det, der sidst blev klikket på. Alle er på samme skærm. */
+  const [selection, setSelection] = useState<Sel[]>([])
   const [chosen, setChosen] = useState<string[]>([])
   const [change, setChange] = useState<Changed | null>(null)
   const [note, setNote] = useState<Note | null>(recovered ? { text: 'En skærm frøs, så appen er åbnet igen med JS slået fra. Alt er gemt.' } : first.problem ? { text: first.problem } : null)
@@ -55,17 +57,36 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const names = useRef<HTMLDivElement>(null)
   const outlines = useRef<HTMLDivElement>(null)
   const mark = useRef<HTMLDivElement>(null)
+  const others = useRef<HTMLDivElement>(null)
+  /** Stregen, der viser, hvor det trukne ender, og kassen det ender i. */
+  const line = useRef<HTMLDivElement>(null)
+  const into = useRef<HTMLDivElement>(null)
   const over = useRef<HTMLDivElement>(null)
   const drawn = useRef<HTMLDivElement>(null)
   /** Vis det hele, efterhånden som siderne får deres højde. Kun til brugeren selv flytter lærredet. */
   const follow = useRef<string | null>('alle')
+  /** Så langt er de markerede trukket lige nu. */
+  const pulled = useRef<{ dx: number; dy: number } | null>(null)
   const hovered = useRef<{ file: string; rect: Found['rect'] } | null>(null)
   const view = useRef<View>({ x: 0, y: 0, z: 1 })
   const windows = useRef(new Map<string, Window>())
   const replacing = useRef(false)
-  const latest = useRef({ info, screens, selected, chosen, trees, writing, tool, comparing })
-  latest.current = { info, screens, selected, chosen, trees, writing, tool, comparing }
+  const latest = useRef({ info, screens, selection, chosen, trees, writing, tool, comparing })
+  latest.current = { info, screens, selection, chosen, trees, writing, tool, comparing }
+  /** Skifter markeringen, også for det, der spørger, før React har tegnet igen. */
+  const hold = useCallback((list: Sel[]) => {
+    latest.current = { ...latest.current, selection: list }
+    setSelection(list)
+  }, [])
+  /** Skærme, der er ændret og ikke er hentet igen endnu. Imens passer elementernes numre ikke. */
+  const loading = useRef(new Set<string>())
+  /** Det, der skal markeres, når skærmen er hentet igen. */
+  const wanted = useRef<{ file: string; ids: number[] } | null>(null)
+  const reloaded = useCallback(async (file: string) => {
+    for (let i = 0; i < 100 && loading.current.has(file); i++) await new Promise((r) => setTimeout(r, 40))
+  }, [])
   const say = useCallback((text: unknown) => setNote({ text: String(text) }), [])
+  const selected = selection[0] ?? null
   const runsJs = useCallback((s: Placed) => info.trusted && s.js !== false && !stopped.has(s.fil), [info.trusted, stopped])
 
   // En besked, der ikke skal svares på, går væk af sig selv.
@@ -78,7 +99,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   // ---------- Lærredet flyttes uden om React, så det kan følge med musen ----------
 
   const drawMark = useCallback(() => {
-    const { selected, screens, chosen } = latest.current
+    const { selection, screens, chosen } = latest.current
     const { x, y, z } = view.current
     const put = (el: HTMLElement | null, file: string | undefined, r: Found['rect'] | undefined) => {
       const screen = screens.find((s) => s.fil === file)
@@ -86,7 +107,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       el.hidden = !screen || !r
       if (screen && r) Object.assign(el.style, { left: `${x + (screen.x + r.x) * z}px`, top: `${y + (screen.y + r.y) * z}px`, width: `${r.w * z}px`, height: `${r.h * z}px` })
     }
-    put(mark.current, selected?.file, selected?.found.rect)
+    const { dx, dy } = pulled.current ?? { dx: 0, dy: 0 }
+    const moved = (s?: Sel) => s && { ...s.found.rect, x: s.found.rect.x + dx, y: s.found.rect.y + dy }
+    put(mark.current, selection[0]?.file, moved(selection[0]))
+    selection.slice(1).forEach((s, i) => put((others.current?.children[i] as HTMLElement) ?? null, s.file, moved(s)))
     put(over.current, hovered.current?.file, hovered.current?.rect)
     chosen.forEach((file, i) => {
       const s = screens.find((s) => s.fil === file)
@@ -142,10 +166,9 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
 
   const showAll = useCallback(() => move(fit(latest.current.screens, size().width, size().height)), [move])
   const showChosen = useCallback(() => {
-    const { selected, chosen, screens } = latest.current
-    const s = screens.find((s) => s.fil === selected?.file)
-    const r = selected?.found.rect
-    const boxes = s && r ? [{ ...s, x: s.x + r.x, y: s.y + r.y, bredde: Math.max(r.w, 1), hoejde: Math.max(r.h, 1) }] : screens.filter((s) => chosen.includes(s.fil))
+    const { selection, chosen, screens } = latest.current
+    const s = screens.find((s) => s.fil === selection[0]?.file)
+    const boxes = s ? selection.map(({ found: { rect: r } }) => ({ ...s, x: s.x + r.x, y: s.y + r.y, bredde: Math.max(r.w, 1), hoejde: Math.max(r.h, 1) })) : screens.filter((s) => chosen.includes(s.fil))
     if (!boxes.length) return showAll()
     const next = fit(boxes, size().width, size().height)
     move(next.z > 4 ? zoomAt(next, size().width / 2, size().height / 2, 4 / next.z) : next)
@@ -155,28 +178,30 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const one = screens.find((s) => s.fil === follow.current)
     if (one) move(fit([one], size().width, size().height))
   }, [heights, showAll, move])
-  useEffect(drawMark, [selected, chosen, screens, writing, drawMark])
+  useEffect(drawMark, [selection, chosen, screens, writing, drawMark])
   useEffect(() => move(view.current), [screens, move])
 
-  // Elementet kan flytte sig, efter at det er målt, fx når siden glider ind. Kun rammen følger med, så felter ikke nulstilles.
-  const [heldFile, heldKey] = [selected?.file, selected?.found.key]
+  // Elementer kan flytte sig, efter at de er målt, fx når siden glider ind. Kun rammerne følger med, så felter ikke nulstilles.
+  const held = selection.map((s) => `${s.file}|${s.found.key}`).join('\n')
   useEffect(() => {
-    if (!heldFile || !heldKey) return
+    if (!held) return
     let asking = false
     const timer = setInterval(() => {
-      if (asking) return
+      const now = latest.current.selection
+      if (asking || pulled.current || !now.length) return
       asking = true
-      ask(windows.current.get(heldFile), 'describe', { key: heldKey }).then((v) => {
-        const found = checkFound(v)
-        const now = latest.current.selected
-        if (!found || now?.file !== heldFile || now.found.key !== heldKey) return
-        const [a, b] = [now.found.rect, found.rect]
-        if (a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h) return
-        setSelected((s) => (s?.file === heldFile && s.found.key === heldKey ? { file: s.file, found: { ...s.found, rect: b } } : s))
+      ask(windows.current.get(now[0].file), 'rects', { keys: now.map((s) => s.found.key) }).then((v) => {
+        if (latest.current.selection !== now || pulled.current) return
+        const rects = checkRects(v)
+        const next = now.map((s) => {
+          const [a, b] = [s.found.rect, rects.get(s.found.key)]
+          return !b || (a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h) ? s : { ...s, found: { ...s.found, rect: b } }
+        })
+        if (next.some((s, i) => s !== now[i])) hold(next)
       }, () => {}).finally(() => { asking = false })
     }, 150)
     return () => clearInterval(timer)
-  }, [heldFile, heldKey])
+  }, [held, hold])
 
   useEffect(() => {
     const el = area.current!
@@ -216,6 +241,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const applied = useCallback((after: After | null) => {
     if (!after) return
     const { info: next, changes } = after
+    hovered.current = null
     setInfo(next)
     const files = new Set(changes.map((c) => c.file))
     const known = next.screens.map((s) => s.fil)
@@ -223,21 +249,24 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const everyone = [...files].some((f) => f !== 'projekt.json' && !known.includes(f) && !f.endsWith('.html'))
     setRevisions((old) => ({ ...old, ...Object.fromEntries([...files, ...(everyone ? known : [])].map((f) => [f, (old[f] ?? 0) + 1])) }))
     setChosen((old) => old.filter((f) => known.includes(f)))
-    setSelected((old) => {
-      if (!old) return old
-      if (!known.includes(old.file)) return null
-      let { key, id } = old.found
-      for (const c of changes) if (c.file === old.file && id !== null && key.startsWith('i') && c.shift[1] && id >= c.shift[0]) [id, key] = [id + c.shift[1], `i${id + c.shift[1]}`]
-      return key === old.found.key ? old : { file: old.file, found: { ...old.found, key, id } }
-    })
+    for (const f of files) if (known.includes(f)) loading.current.add(f)
+    hold(latest.current.selection.flatMap((s) => {
+      if (!known.includes(s.file)) return []
+      let { key, id } = s.found
+      for (const c of changes) {
+        if (c.file !== s.file || id === null || !key.startsWith('i')) continue
+        if (id >= c.lost[0] && id < c.lost[1]) return []
+        if (c.shift[1] && id >= c.shift[0]) [id, key] = [id + c.shift[1], `i${id + c.shift[1]}`]
+      }
+      return [key === s.found.key ? s : { file: s.file, found: { ...s.found, key, id } }]
+    }))
     const seen = changes.find((c) => c.file !== 'projekt.json' && (c.old || c.new))
     if (seen) setChange(seen)
     if (next.problem) setNote({ text: next.problem })
-  }, [])
+  }, [hold])
   const run = useCallback(async (work: Promise<After | null>) => {
     try { applied(await work); setNote(null) } catch (e) { say(e) }
   }, [applied, say])
-  const step = useCallback((back: boolean) => run(api.step(back)), [run])
 
   useEffect(() => {
     const stop = listen<After>('udefra', ({ payload }) => {
@@ -268,22 +297,41 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const found = checkFound(await ask(target, 'describe', { key }))
       if (reveal && found) show(file, found.rect)
       setChosen([])
-      latest.current = { ...latest.current, selected: found && { file, found } }
-      setSelected(found && { file, found })
+      wanted.current = null
+      hold(found ? [{ file, found }] : [])
       return found
     } catch (e) { say(e); return null }
-  }, [say, show])
+  }, [say, show, hold])
+  /** Markerer flere på én gang. */
+  const pickKeys = useCallback(async (file: string, keys: string[]) => {
+    const target = windows.current.get(file)
+    const found = await Promise.all(keys.map(async (key) => checkFound(await ask(target, 'describe', { key }))))
+    setChosen([])
+    wanted.current = null
+    hold(found.flatMap((f) => (f ? [{ file, found: f }] : [])))
+  }, [hold])
+  /** Shift+klik lægger et element til eller tager det fra. */
+  const toggle = useCallback(async (file: string, key: string) => {
+    const now = latest.current.selection
+    if (now[0] && now[0].file !== file) return say('Du kan markere flere elementer på én skærm ad gangen.')
+    const keys = now.map((s) => s.found.key)
+    if (keys.includes(key)) return hold(now.filter((s) => s.found.key !== key))
+    // Et element og noget inde i det kan ikke være markeret samtidig.
+    const tree = latest.current.trees[file] ?? []
+    const related = (a: string, b: string) => pathTo(tree, a).some((l) => l.key === b)
+    await pickKeys(file, [key, ...keys.filter((k) => !related(k, key) && !related(key, k))])
+  }, [hold, pickKeys, say])
   const pickScreen = useCallback((file: string, more = false) => {
-    setSelected(null)
+    hold([])
     setWriting(null)
     setChosen((old) => (!more ? [file] : old.includes(file) ? old.filter((f) => f !== file) : [...old, file]))
-  }, [])
+  }, [hold])
   const target = useCallback(async (at: At, how: Parameters<typeof choose>[3]) => {
     const screen = screenAt(at)
     if (!screen) return null
     const p = toWorld(at)
     const chain = checkChain(await ask(windows.current.get(screen.fil), 'hit', { x: p.x - screen.x, y: p.y - screen.y }))
-    const { selected, trees } = latest.current
+    const { selection: [selected], trees } = latest.current
     return { file: screen.fil, key: choose(trees[screen.fil] ?? [], chain, selected?.file === screen.fil ? selected.found.key : null, how) }
   }, [])
   // ---------- Skriv direkte på skærmen ----------
@@ -335,10 +383,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     return () => { removeEventListener('message', told); removeEventListener('pointerdown', outside, true) }
   }, [endWriting])
 
-  const pick = useCallback(async (at: At, how: Parameters<typeof choose>[3], more: boolean) => {
+  const pick = useCallback(async (hit: Awaited<ReturnType<typeof target>>, at: At, how: Parameters<typeof choose>[3], more: boolean) => {
     try {
-      const hit = await target(at, how)
-      if (!hit) { if (!more) { setSelected(null); setChosen([]); setWriting(null) } return }
+      if (!hit) { if (!more) { hold([]); setChosen([]); setWriting(null) } return }
+      if (more && latest.current.selection.length) return hit.key ? await toggle(hit.file, hit.key) : undefined
       if (!hit.key || more) return pickScreen(hit.file, more)
       // Dobbeltklik på en tekst skriver i den med det samme, også når den ligger dybt. Ellers går det ét lag dybere.
       if (how === 'dobbelt') {
@@ -348,7 +396,145 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       }
       await pickKey(hit.file, hit.key)
     } catch (e) { say(e) }
-  }, [target, pickKey, pickScreen, write, say])
+  }, [pickKey, pickScreen, write, say, hold, toggle])
+
+  // ---------- Hele elementer: flyt, kopiér, indsæt og slet ----------
+
+  const picking = useRef(Promise.resolve())
+  /** Afbryder det, der bliver trukket i. */
+  const dragging = useRef<(() => void) | null>(null)
+  /** Gør én ting ad gangen, så den næste kender resultatet af den forrige. */
+  const act = useCallback((work: () => Promise<void> | void) => { picking.current = picking.current.then(work).catch(say) }, [say])
+  /** De markerede, når skærmen er klar. Siger til, hvis de ikke kan ændres. */
+  const chosenNow = useCallback(async () => {
+    const file = latest.current.selection[0]?.file ?? wanted.current?.file
+    if (file) await reloaded(file)
+    const list = inOrder(latest.current.selection)
+    const why = whyNot(list)
+    if (why) throw why
+    return list.length ? { file: list[0].file, list, picks: list.map((s) => pickOf(s.found)), keys: list.map((s) => s.found.key) } : null
+  }, [reloaded])
+  /** Skærmen bliver hentet igen, og derefter er de nye elementer markeret. */
+  const landed = useCallback(async (file: string, { ids, after }: Put) => {
+    if (!after.changes.length) return
+    wanted.current = { file, ids }
+    applied(after)
+    hold([])
+    setChosen([])
+    setNote(null)
+    await reloaded(file)
+  }, [applied, hold, reloaded])
+  const codes = useCallback(async () => { const h = await chosenNow(); return h ? api.codeOf(h.file, h.picks) : [] }, [chosenNow])
+  const insert = useCallback(async (file: string, at: Pick, side: string, codes: string[], label: string) => {
+    if (codes.length) await landed(file, await api.put(file, at, side, codes, label))
+  }, [landed])
+  const relocate = useCallback(async (to: Target) => {
+    const h = await chosenNow()
+    if (h) await landed(h.file, await api.move(h.file, h.picks, to.at, to.side))
+  }, [chosenNow, landed])
+  const duplicate = useCallback(async () => {
+    const h = await chosenNow()
+    if (h) await insert(h.file, h.picks.at(-1)!, 'efter', await api.codeOf(h.file, h.picks), 'Duplikér')
+  }, [chosenNow, insert])
+  const erase = useCallback(async (label: string) => {
+    const h = await chosenNow()
+    if (!h) return
+    applied(await api.cut(h.file, h.picks, label))
+    hold([])
+    setNote(null)
+  }, [chosenNow, applied, hold])
+  /** Flytter frit placerede elementer et antal pixels. */
+  const nudge = useCallback(async (dx: number, dy: number) => {
+    const h = await chosenNow()
+    if (!h || (!dx && !dy)) return
+    const frame = windows.current.get(h.file)
+    const list = checkNudges(await ask(frame, 'nudged', { keys: h.keys, dx, dy }))
+    const all = await Promise.all(list.map((n) => wishes(h.file, frame, h.list.filter((s) => s.found.key === n.key).map((s) => s.found), n.property, n.value)))
+    applied(await api.styles(h.file, all.flat(), 'Flyt'))
+    await reloaded(h.file)
+  }, [chosenNow, applied, reloaded])
+  /** Piletryk lægges sammen, så et langt tryk er ét trin i fortryd. */
+  const pushed = useRef({ dx: 0, dy: 0, timer: 0 })
+  const flush = useCallback(() => {
+    const { dx, dy, timer } = pushed.current
+    if (!dx && !dy) return
+    clearTimeout(timer)
+    pushed.current = { dx: 0, dy: 0, timer: 0 }
+    act(() => nudge(dx, dy))
+  }, [act, nudge])
+  const arrow = useCallback((x: number, y: number, far: boolean) => {
+    const list = latest.current.selection
+    if (list.length && list.every((s) => /absolute|fixed/.test(s.found.styles.position ?? '')) && !whyNot(list)) {
+      const p = pushed.current
+      clearTimeout(p.timer)
+      pushed.current = { dx: p.dx + x * (far ? 10 : 1), dy: p.dy + y * (far ? 10 : 1), timer: window.setTimeout(flush, 400) }
+      void ask(windows.current.get(list[0].file), 'lift', { keys: list.map((s) => s.found.key), dx: pushed.current.dx, dy: pushed.current.dy, plain: true }).catch(() => {})
+      return
+    }
+    act(async () => {
+      const h = await chosenNow()
+      const to = h && checkSpot(await ask(windows.current.get(h.file), 'shuffle', { keys: h.keys, x, y }))
+      if (to && !to.same) await relocate(to)
+    })
+  }, [act, flush, chosenNow, relocate])
+  const step = useCallback(async (back: boolean) => {
+    flush()
+    act(() => run(api.step(back)))
+    await picking.current
+  }, [act, flush, run])
+
+  /** Det, der sidst blev kopieret i appen. Er udklipsholderen skiftet ud siden, gælder den i stedet. */
+  const clip = useRef<{ text: string; codes: string[]; screens: string[]; from: string } | null>(null)
+  // Koden hentes, når noget bliver markeret. Udklipsholderen skal have den med det samme, der bliver trykket.
+  const ready = useRef<typeof clip.current>(null)
+  useEffect(() => {
+    ready.current = null
+    let gone = false
+    const keep = (next: typeof clip.current) => { if (!gone) ready.current = next }
+    if (selection.length && !whyNot(selection)) {
+      const from = selection[0].file
+      api.codeOf(from, selection.map((s) => pickOf(s.found))).then((codes) => keep({ text: codes.join('\n'), codes, screens: [], from }), () => {})
+    } else if (chosen.length) {
+      Promise.all(chosen.map((f) => api.code(f))).then((all) => keep({ text: all.map((c) => c.text).join('\n'), codes: [], screens: chosen, from: '' }), () => {})
+    }
+    return () => { gone = true }
+  }, [selection, chosen, revisions])
+  const toClipboard = useCallback(async (cut: boolean) => {
+    const now = ready.current
+    if (!now) { await codes(); throw 'Prøv igen om et øjeblik. Skærmen er ved at blive hentet.' }
+    const written = navigator.clipboard.writeText(now.text)
+    clip.current = now
+    await written
+    if (cut && now.codes.length) act(() => erase('Klip'))
+  }, [act, codes, erase])
+  const pasteElements = useCallback(async (codes: string[], from: string) => {
+    const h = await chosenNow()
+    const file = h?.file ?? (latest.current.chosen.length === 1 ? latest.current.chosen[0] : null)
+    if (!file) return say('Markér det, kopien skal stå efter, eller en skærm.')
+    let [at, side] = [h?.picks.at(-1), 'efter']
+    if (!at) {
+      // På en skærm lægges det nederst.
+      const last = (latest.current.trees[file] ?? []).filter((l) => l.origin === 'fil').at(-1)
+      const found = checkFound(await ask(windows.current.get(file), last ? 'describe' : 'body', { key: last?.key }))
+      if (found?.origin !== 'fil') return say('Skærmen er tom. Indsæt det første i koden.')
+      ;[at, side] = [pickOf(found), last ? 'efter' : 'i']
+    }
+    await insert(file, at, side, codes, 'Indsæt')
+    if (from !== file) say('Sat ind på en anden skærm. Her gælder skærmens egen stil, så det kan se anderledes ud.')
+  }, [chosenNow, insert, say])
+
+  /** Markerer det, rammen rører. Er en hel skærm inde i rammen, er det skærmen. */
+  const frame = useCallback(async (a: At, b: At, more: boolean) => {
+    const r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) }
+    const { screens, selection: now } = latest.current
+    const whole = screens.filter((s) => s.x >= r.x && s.y >= r.y && s.x + s.bredde <= r.x + r.w && s.y + s.hoejde <= r.y + r.h).map((s) => s.fil)
+    if (whole.length) { hold([]); return setChosen((old) => (more ? [...new Set([...old, ...whole])] : whole)) }
+    const s = [...screens].reverse().find((s) => s.x < r.x + r.w && s.x + s.bredde > r.x && s.y < r.y + r.h && s.y + s.hoejde > r.y)
+    if (!s) return
+    const keys = checkKeys(await ask(windows.current.get(s.fil), 'touched', { ...r, x: r.x - s.x, y: r.y - s.y }))
+    const old = more && now[0]?.file === s.fil ? now.map((n) => n.found.key) : []
+    if (keys.length) await pickKeys(s.fil, [...new Set([...old, ...keys])])
+  }, [hold, pickKeys])
 
   const looking = useRef(false)
   const hover = async (e: React.PointerEvent) => {
@@ -379,7 +565,91 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   }
   const space = useRef(false)
   const clicks = useRef({ x: 0, y: 0, time: -1000, count: 0 })
-  const picking = useRef(Promise.resolve())
+  /** Klik markerer. Trækkes der, flytter elementerne sig, eller der bliver tegnet en ramme om det, der skal markeres. */
+  const grab = (e: React.PointerEvent, at: At, how: Parameters<typeof choose>[3]) => {
+    const [shift, begun] = [e.shiftKey, toWorld(at)]
+    leave()
+    let kind: 'flyt' | 'ramme' | null = null
+    let [moved, over, working, again] = [false, false, false, false]
+    let held: { hit: Awaited<ReturnType<typeof target>>; mine: boolean } | null = null
+    let now = { at, alt: e.altKey, deep: false }
+    let drop: Target | null = null
+    const items = () => inOrder(latest.current.selection)
+    const keys = () => items().map((s) => s.found.key)
+    const free = () => items().every((s) => /absolute|fixed/.test(s.found.styles.position ?? ''))
+    const by = () => { const p = toWorld(now.at); return { dx: Math.round(p.x - begun.x), dy: Math.round(p.y - begun.y) } }
+    const put = (el: HTMLElement | null, r: { x: number; y: number; w: number; h: number } | null) => {
+      if (!el) return
+      el.hidden = !r
+      if (r) Object.assign(el.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` })
+    }
+    const seen = (s: Placed, r: Found['rect'] | null | undefined) => { const { x, y, z } = view.current; return r ? { x: x + (s.x + r.x) * z, y: y + (s.y + r.y) * z, w: r.w * z, h: r.h * z } : null }
+    const during = async () => {
+      if (!held || !kind) return
+      if (kind === 'ramme') return put(drawn.current, { x: Math.min(at.x, now.at.x), y: Math.min(at.y, now.at.y), w: Math.abs(now.at.x - at.x), h: Math.abs(now.at.y - at.y) })
+      if (!over) { pulled.current = by(); drawMark() }
+      if (working) { again = true; return }
+      working = true
+      try {
+        const file = held.hit!.file
+        const [frame, s, p] = [windows.current.get(file), latest.current.screens.find((s) => s.fil === file)!, toWorld(now.at)]
+        await ask(frame, 'lift', { keys: keys(), ...by(), plain: free() })
+        drop = free() ? null : checkSpot(await ask(frame, 'spot', { x: p.x - s.x, y: p.y - s.y, keys: keys(), deep: now.deep }))
+        const shown = drop && (!drop.same || now.alt) && !over ? drop : null
+        put(line.current, seen(s, shown?.line))
+        put(into.current, seen(s, shown?.box))
+      } catch { /* Skærmen er ved at blive hentet. */ } finally {
+        working = false
+        if (again) { again = false; await during() }
+      }
+    }
+    const stop = () => {
+      over = true
+      dragging.current = null
+      removeEventListener('pointermove', on)
+      removeEventListener('pointerup', up)
+      for (const el of [drawn, line, into]) put(el.current, null)
+    }
+    const on = (m: PointerEvent) => {
+      now = { at: point(m), alt: m.altKey, deep: m.metaKey || m.ctrlKey }
+      moved ||= Math.hypot(now.at.x - at.x, now.at.y - at.y) >= 4
+      if (moved) void during()
+    }
+    const land = () => { pulled.current = null; drawMark(); if (held?.hit) void ask(windows.current.get(held.hit.file), 'lift', { keys: [], dx: 0, dy: 0 }).catch(() => {}) }
+    const up = () => {
+      stop()
+      act(async () => {
+        if (!held) return
+        if (!moved) { if (held.mine && !shift && latest.current.selection.length > 1) await pickKey(held.hit!.file, held.hit!.key!); return }
+        if (kind === 'ramme') return await frame(begun, toWorld(now.at), shift)
+        if (kind !== 'flyt') return
+        while (working) await new Promise((r) => setTimeout(r, 20))
+        await during()
+        for (const el of [line, into]) put(el.current, null)
+        const { dx, dy } = by()
+        try {
+          if (free()) { if (now.alt) await duplicate(); await nudge(dx, dy) }
+          else if (drop && now.alt) await insert(held.hit!.file, drop.at, drop.side, await codes(), 'Duplikér')
+          else if (drop && !drop.same) await relocate(drop)
+        } finally { land() }
+      })
+    }
+    addEventListener('pointermove', on)
+    addEventListener('pointerup', up)
+    dragging.current = () => { stop(); land() }
+    // Ét ad gangen, så det andet klik kender det, det første markerede.
+    act(async () => {
+      const hit = await target(at, how)
+      const mine = !!hit?.key && latest.current.selection.some((s) => s.file === hit.file && s.found.key === hit.key)
+      if (!mine || shift || how === 'dobbelt') await pick(hit, at, how, shift)
+      held = { hit, mine }
+      if (how === 'dobbelt') return
+      kind = !hit?.key || how === 'inderst' ? 'ramme' : shift ? null : 'flyt'
+      const why = kind === 'flyt' && whyNot(latest.current.selection)
+      if (why) { kind = null; if (moved) say(why) }
+      if (moved && !over) void during()
+    })
+  }
   const down = (e: React.PointerEvent) => {
     if ((e.button !== 0 && e.button !== 1) || comparing) return
     follow.current = null
@@ -388,7 +658,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const session = latest.current.writing
     if (session && e.button === 0) {
       // Klik i den tekst, der bliver skrevet i, flytter markøren. Klik ved siden af gemmer.
-      const r = latest.current.selected?.found.rect
+      const r = latest.current.selection[0]?.found.rect
       const s = latest.current.screens.find((s) => s.fil === session.file)
       const inside = (p: At) => s && r && p.x >= s.x + r.x - 2 && p.y >= s.y + r.y - 2 && p.x <= s.x + r.x + r.w + 2 && p.y <= s.y + r.y + r.h + 2
       const begun = point(e)
@@ -427,7 +697,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     clicks.current = { ...at, time: e.timeStamp, count: again ? last.count + 1 : 1 }
     const how = e.metaKey || e.ctrlKey ? 'inderst' : clicks.current.count % 2 ? 'enkelt' : 'dobbelt'
     // Ét ad gangen, så det andet klik kender det, det første markerede.
-    picking.current = picking.current.then(() => pick(at, how, e.shiftKey))
+    grab(e, at, how)
   }
   const dragScreen = (e: React.PointerEvent, file: string) => {
     if (e.button !== 0 || tool !== 'markér') return
@@ -470,10 +740,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     try {
       const { files: made, after } = await api.copy(files)
       applied(after)
-      setSelected(null)
+      hold([])
       setChosen(made)
     } catch (e) { say(e) }
-  }, [applied, say])
+  }, [applied, say, hold])
   const change1 = useCallback((file: string, change: Partial<Placed>, label: string) => {
     void run(api.place(latest.current.info.screens.map((s) => (s.fil === file ? { ...s, ...change } : s)), label))
   }, [run])
@@ -492,13 +762,19 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     read()
     // Det, JavaScript laver lidt senere, skal også med.
     setTimeout(read, 1500)
-    const now = latest.current.selected
-    if (now?.file !== file) return
-    ask(w, 'describe', { key: now.found.key }).then((v) => {
-      const found = checkFound(v)
-      setSelected((s) => (s?.file === file && s.found.key === now.found.key ? found && { file, found } : s))
-    }, () => {})
-  }, [say])
+    // Markeringen følger med over i den nye udgave.
+    const next = wanted.current?.file === file ? wanted.current : null
+    const now = latest.current.selection
+    const keys = next ? next.ids.map((id) => `i${id}`) : now[0]?.file === file ? now.map((s) => s.found.key) : []
+    Promise.all(keys.map((key) => ask(w, 'describe', { key }))).then((all) => {
+      if (windows.current.get(file) !== w) return
+      const found = all.flatMap((v) => checkFound(v) ?? [])
+      if (next ? wanted.current === next : latest.current.selection[0]?.file === file && latest.current.selection.map((s) => s.found.key).join() === keys.join()) {
+        if (next) wanted.current = null
+        if (keys.length) hold(found.map((f) => ({ file, found: f })))
+      }
+    }, () => {}).finally(() => { if (windows.current.get(file) === w) loading.current.delete(file) })
+  }, [say, hold])
   const onHeight = useCallback((file: string, height: number) => setHeights((old) => (old[file] === height ? old : { ...old, [file]: height })), [])
   const onStuck = useCallback((file: string) => {
     setStopped((old) => new Set([...old, file]))
@@ -513,7 +789,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   // ---------- Tastatur, udklipsholder og filer ----------
 
   const walk = useCallback((where: 'ind' | 'ud' | 'næste' | 'forrige') => {
-    const { selected, chosen, trees } = latest.current
+    const { selection: [selected], chosen, trees } = latest.current
     if (!selected) {
       const file = chosen[0]
       const top = trees[file]?.[0]
@@ -544,14 +820,22 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       if (typing) return
       const command = e.metaKey || e.ctrlKey
       const letter = e.key.toLowerCase()
-      const { chosen, selected } = latest.current
+      const { chosen, selection: [selected], trees } = latest.current
+      const any = !!selected || !!wanted.current
       if (command) {
-        const act: Record<string, () => void> = {
-          z: () => void step(!e.shiftKey), y: () => void step(false), d: () => { if (chosen.length) void copy(chosen) },
-          a: () => { setSelected(null); setChosen(latest.current.screens.map((s) => s.fil)) },
+        const shortcuts: Record<string, () => void> = {
+          z: () => void step(!e.shiftKey), y: () => void step(false), d: () => { if (any) act(duplicate); else if (chosen.length) void copy(chosen) },
+          a: () => {
+            // Først alle søskende, og uden markering alle skærme.
+            const beside = selected && (pathTo(trees[selected.file] ?? [], selected.found.key).at(-2)?.kids ?? trees[selected.file])
+            if (beside) return act(() => pickKeys(selected.file, beside.filter((l) => l.origin === 'fil').map((l) => l.key)))
+            hold([])
+            setChosen(latest.current.screens.map((s) => s.fil))
+          },
+          ...(any || chosen.length ? { c: () => void toClipboard(false).catch(say), ...(any ? { x: () => void toClipboard(true).catch(say) } : {}) } : {}),
           '+': () => zoomBy(1.25), '=': () => zoomBy(1.25), '-': () => zoomBy(0.8), '0': () => zoomBy(1 / view.current.z),
         }
-        if (act[letter]) { e.preventDefault(); act[letter]() }
+        if (shortcuts[letter]) { e.preventDefault(); shortcuts[letter]() }
         return
       }
       if (e.shiftKey && e.code === 'Digit1') return showAll()
@@ -560,10 +844,13 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       if (letter === 'v') setTool('markér')
       if (letter === 'f') setTool('skærm')
       if (letter === 'h') setTool('hånd')
-      if (e.key === 'Escape') { setTool('markér'); setSelected(null); setChosen([]); setWriting(null) }
+      if (e.key === 'Escape' && dragging.current) return dragging.current()
+      if (e.key === 'Escape') { setTool('markér'); wanted.current = null; hold([]); setChosen([]); setWriting(null) }
       if (e.key === 'Enter') { e.preventDefault(); walk(e.shiftKey ? 'ud' : 'ind') }
       if (e.key === 'Tab' && selected) { e.preventDefault(); walk(e.shiftKey ? 'forrige' : 'næste') }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && chosen.length) void run(api.remove(chosen))
+      const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+      if (way && any) { e.preventDefault(); arrow(way[0], way[1], e.shiftKey) }
+      if (e.key === 'Delete' || e.key === 'Backspace') { if (any) act(() => erase('Slet element')); else if (chosen.length) void run(api.remove(chosen)) }
     }
     const zoomBy = (factor: number) => move(zoomAt(view.current, size().width / 2, size().height / 2, factor))
     const paste = (e: ClipboardEvent) => {
@@ -571,6 +858,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       const text = e.clipboardData?.getData('text/plain')
       if (!text) return
       e.preventDefault()
+      const own = clip.current
+      if (own && own.text.replace(/\r/g, '') === text.replace(/\r/g, '')) return own.codes.length ? act(() => pasteElements(own.codes, own.from)) : void copy(own.screens.filter((f) => latest.current.info.screens.some((s) => s.fil === f)))
       void add(text)
     }
     addEventListener('keydown', key)
@@ -581,7 +870,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       removeEventListener('keyup', key)
       document.removeEventListener('paste', paste)
     }
-  }, [step, showAll, showChosen, move, walk, add, copy, run])
+  }, [step, showAll, showChosen, move, walk, add, copy, run, act, arrow, duplicate, erase, hold, pasteElements, pickKeys, say, toClipboard])
 
   const drop = async (e: React.DragEvent) => {
     e.preventDefault()
@@ -609,7 +898,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const shownCode = codeFiles.includes(codeFile) ? codeFile : codeFiles[0]
   const goto = useMemo(() => (selected?.found.id != null && selected.found.origin !== 'js' ? { file: selected.file, id: selected.found.id } : null), [selected?.file, selected?.found.id])
   const pickFromCode = useCallback((file: string, id: number) => {
-    const now = latest.current.selected
+    const now = latest.current.selection[0]
     // <style> og andet, der ikke kan ses, bliver ikke markeret.
     if ((now?.file !== file || now.found.id !== id) && pathTo(latest.current.trees[file] ?? [], `i${id}`).length) void pickKey(file, `i${id}`, true)
   }, [pickKey])
@@ -631,7 +920,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         <button onClick={showAll} title="Vis alt (Shift+1)">{Math.round(zoom * 100)} %</button>
       </header>
 
-      <Layers screens={info.screens} trees={trees} chosen={chosen} selected={selected && { file: selected.file, key: selected.found.key }} onScreen={pickScreen} onLayer={(file, key) => void pickKey(file, key, true)} />
+      <Layers screens={info.screens} trees={trees} chosen={chosen} selected={selected && { file: selected.file, key: selected.found.key }} keys={selection.map((s) => s.found.key)} onScreen={pickScreen} onLayer={(file, key, more) => (more && selection.length ? act(() => toggle(file, key)) : void pickKey(file, key, true))} />
 
       <div className="area" ref={area} tabIndex={-1} data-tool={tool} onPointerDown={down} onPointerMove={(e) => void hover(e)} onPointerLeave={leave} onMouseDown={(e) => { if (writing && !(e.target as HTMLElement).closest('.message, .banner')) e.preventDefault() }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => void drop(e)}>
         <div className="world" ref={world}>{list}</div>
@@ -645,7 +934,10 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         <div ref={outlines}>{chosen.map((f) => <div key={f} className="mark" hidden />)}</div>
         <div className="over" ref={over} hidden />
         <div className="over" ref={drawn} hidden />
-        <div className="mark" ref={mark} hidden data-writing={!!writing} data-js={selected ? selected.found.origin !== 'fil' : undefined}>{selected && <b>{selected.found.origin === 'js' ? 'Laves af JS' : kind(selected.found.tag)}</b>}</div>
+        <div ref={others}>{selection.slice(1).map((s) => <div key={s.found.key} className="mark also" hidden />)}</div>
+        <div className="into" ref={into} hidden />
+        <div className="line" ref={line} hidden />
+        <div className="mark" ref={mark} hidden data-writing={!!writing} data-js={selected ? selected.found.origin !== 'fil' : undefined}>{selected && selection.length === 1 && <b>{selected.found.origin === 'js' ? 'Laves af JS' : kind(selected.found.tag)}</b>}</div>
         {!info.trusted && (
           <div className="banner" role="alertdialog" aria-label="Må koden køre?">
             <p>Projektet er ikke lavet på denne computer, så skærmenes JS er slået fra. Slå kun JS til, hvis du stoler på den, du har fået det af.</p>
@@ -668,7 +960,14 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         {tab === 'kode' && !shownCode && <section><p>Der er ingen kode endnu. Indsæt en skærm først.</p></section>}
         {tab === 'design' && (
           <div className="scrolls">
-            {selected && (
+            {selection.length > 1 && (
+              <section>
+                <h2>{selection.length} elementer</h2>
+                <div className="row"><button onClick={() => act(duplicate)}>Duplikér</button><button onClick={() => act(() => erase('Slet element'))}>Slet</button></div>
+                <Several key={selection.map((s) => s.found.key).join()} list={selection} target={windows.current.get(selected.file)} run={run} />
+              </section>
+            )}
+            {selected && selection.length === 1 && (
               <section>
                 <h2>{kind(selected.found.tag)} <small>&lt;{selected.found.tag}&gt; {selected.found.classes && `.${selected.found.classes.trim().split(/\s+/).slice(0, 3).join('.')}`}</small></h2>
                 <Design key={`${selected.file}|${selected.found.key}`} file={selected.file} found={selected.found} target={windows.current.get(selected.file)} version={loads[selected.file] ?? 0} run={run} />
@@ -686,7 +985,8 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
               <section>
                 <p>Klik for at markere. Dobbeltklik på en tekst for at skrive i den, og på andet for at gå et lag dybere. Cmd/Ctrl+klik rammer det inderste.</p>
                 <p>Zoom med Cmd/Ctrl og rul. Hold mellemrum nede for at flytte lærredet. </p>
-                <p>Vælg flere skærme med Shift+klik for at sammenligne dem.</p>
+                <p>Træk i et element for at flytte det, eller brug piletasterne. Hold Alt nede for at trække en kopi. Vælg flere med Shift+klik, eller træk en ramme.</p>
+                <p>Vælg flere skærme med Shift+klik på navnene for at sammenligne dem.</p>
                 <button onClick={() => void measure()}>Mål zoom i 6 sekunder</button>
                 {frames && <p>{frames.average} billeder i sekundet. Langsomste billede: {frames.slowest} ms. Billeder over 34 ms: {frames.slow} af {frames.frames}.</p>}
               </section>

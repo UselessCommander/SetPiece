@@ -287,6 +287,160 @@ async function wholePage(app: (first: Info) => void, base: object) {
   return { ...base, ...seen, faerdig: true, passer: seen.skaerm === 3800 && seen.side === 3800 && seen.forside === 800 && shown === true }
 }
 
+const SHOP = `<!doctype html>
+<html lang="da">
+<head><title>Butik</title><style>
+  body { margin: 0 } main { padding: 20px } .kort { display: flex; gap: 20px } .kort div { width: 100px; height: 60px; background: #ddd }
+  .kurv { height: 80px; margin-top: 20px; background: #eee } .top { position: relative; height: 60px } .nyt { position: absolute; right: 10px; top: 5px; width: 40px; height: 20px }
+</style></head>
+<body>
+<main>
+  <section class="top">
+    <h1>Butik</h1>
+    <b class="nyt">Ny</b>
+  </section>
+  <section class="kort">
+    <div id="a"><i>A</i></div>
+    <div id="b"><i>B</i></div>
+    <div id="c"><i>C</i></div>
+  </section>
+  <section class="kurv"></section>
+</main>
+</body>
+</html>
+`
+
+/** Markér flere, flyt, kopiér, indsæt, slet og ret flere på én gang. Efter hvert trin skal filen være præcis som ventet. */
+async function several(app: (first: Info) => void, base: object) {
+  const { file, after } = await api.add(SHOP, { x: 0, y: 0, bredde: 500, hoejde: 400 })
+  const info = { ...after.info, screens: after.info.screens.filter((s) => s.fil === file) }
+  app(info)
+  const wrong: string[] = []
+  const steps: Record<string, unknown> = {}
+  const code = async () => (await api.code(file)).text
+  const became = async (name: string, ok: (code: string) => boolean) => {
+    for (let i = 0; i < 50; i++) { if (ok(await code())) { steps[name] = 'ok'; await wait(700); return } await wait(100) }
+    steps[name] = await code()
+    wrong.push(`${name}: ${document.querySelector('.message')?.textContent ?? ''} ${steps[name]}`)
+    await wait(300)
+  }
+  await until(() => document.querySelector('.layers button.arrow'), 'lag')
+  await wait(1500)
+  canvas.move({ x: 40, y: 40, z: 1 })
+  const area = document.querySelector<HTMLElement>('.area')!
+  const send = (type: string, x: number, y: number, more: PointerEventInit = {}) => {
+    const r = area.getBoundingClientRect()
+    ;(type === 'pointerdown' ? area : window).dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: r.left + 40 + x, clientY: r.top + 40 + y, ...more }))
+  }
+  const middle = async (find: (e: Found) => boolean): Promise<[number, number]> => {
+    const frame = [...document.querySelectorAll<HTMLIFrameElement>('.world .screen iframe')].at(-1)!.contentWindow
+    const e = ((await ask(frame, 'all')) as unknown[]).map((v) => checkFound(v)!).find(find)!
+    return [e.rect.x + e.rect.w / 2, e.rect.y + e.rect.h / 2]
+  }
+  const click = async (at: [number, number], more: PointerEventInit = {}) => { await wait(600); send('pointerdown', ...at, more); send('pointerup', ...at, more); await wait(400) }
+  const drag = async (from: [number, number], to: [number, number], more: PointerEventInit = {}) => {
+    await wait(600)
+    send('pointerdown', ...from, more)
+    await wait(300)
+    for (let i = 1; i <= 8; i++) { send('pointermove', from[0] + ((to[0] - from[0]) * i) / 8, from[1] + ((to[1] - from[1]) * i) / 8, more); await wait(40) }
+    await wait(300)
+    const line = document.querySelector<HTMLElement>('.line')
+    const seen = line && !line.hidden ? [line.offsetLeft, line.offsetTop, line.offsetHeight] : null
+    send('pointerup', ...to, more)
+    return seen
+  }
+  const order = (code: string) => [...code.matchAll(/<div id="(\w)">/g)].map((m) => m[1]).join('')
+  const letter = (name: string) => middle((e) => e.tag === 'i' && e.texts[0]?.text === name)
+  /** Et sted i kortet uden for bogstavet. */
+  const card = async (name: string) => (await letter(name)).map((n, i) => n + [30, 20][i]) as [number, number]
+  const marks = () => document.querySelectorAll('.area .mark:not([hidden])').length
+  const move = (list: string) => SHOP.replace(/ {4}<div id="a">[^]*?C<\/i><\/div>\n/, [...list].map((l) => `    <div id="${l}"><i>${l.toUpperCase()}</i></div>\n`).join(''))
+
+  // Markér ét kort: et klik ind i sektionen og et dobbeltklik ned til kortet.
+  await click(await card('A'), { ctrlKey: true })
+  steps.streg = await drag(await letter('A'), (await card('C')).map((n) => n + 26) as [number, number])
+  await became('træk til sidst', (c) => c === move('bca'))
+  press('ArrowLeft')
+  press('ArrowLeft')
+  await became('to piletryk', (c) => c === move('abc'))
+  await click(await letter('C'), { shiftKey: true })
+  if (marks() !== 2) wrong.push(`Shift+klik: ${marks()} markeret`)
+  press('d', { ctrlKey: true })
+  await became('duplikér to', (c) => c === move('abcac'))
+  if (marks() !== 2) wrong.push(`Kopierne: ${marks()} markeret`)
+  press('Delete')
+  await became('slet to', (c) => c === SHOP)
+  await click(await letter('A'))
+  await click(await card('B'), { ctrlKey: true })
+  await drag(await letter('B'), await middle((e) => e.classes === 'kurv'), { altKey: true })
+  await became('alt og træk ind i en tom kasse', (c) => c.includes('<section class="kurv">\n    <div id="b"><i>B</i></div>\n  </section>') && order(c) === 'abcb')
+  press('z', { ctrlKey: true })
+  await became('fortryd', (c) => c === SHOP)
+  await click(await middle((e) => e.classes === 'nyt'), { ctrlKey: true })
+  await drag(await middle((e) => e.classes === 'nyt'), (await middle((e) => e.classes === 'nyt')).map((n, i) => n - [30, -12][i]) as [number, number])
+  await became('frit element flyttes', (c) => c === SHOP.replace('right: 10px; top: 5px', 'right: 40px; top: 17px'))
+  press('ArrowRight', { shiftKey: true })
+  press('ArrowUp')
+  await became('piletaster på frit element', (c) => c === SHOP.replace('right: 10px; top: 5px', 'right: 30px; top: 16px'))
+  press('z', { ctrlKey: true })
+  await wait(700)
+  press('z', { ctrlKey: true })
+  await became('fortryd igen', (c) => c === SHOP)
+  // En ramme fra det tomme lærred og ind over de to sidste kort, og derefter samme farve på begge.
+  press('Escape')
+  const [b, c] = [await letter('B'), await letter('C')]
+  await drag([b[0] - 15, b[1] - 5], [c[0] + 20, c[1] + 20], { ctrlKey: true })
+  await wait(900)
+  if (marks() !== 2) wrong.push(`Ramme: ${marks()} markeret`)
+  fill(await until(() => fieldNamed('Baggrund', 'input:not([type])'), 'fælles baggrund'), '#ff0000')
+  await became('farve på to', (c) => c === SHOP.replace('id="b"', 'id="b" style="background-color: #ff0000"').replace('id="c"', 'id="c" style="background-color: #ff0000"'))
+  press('z', { ctrlKey: true })
+  await became('fortryd farve', (c) => c === SHOP)
+  // Udklipsholderen: kopiér og indsæt.
+  await wait(500)
+  press('c', { ctrlKey: true })
+  await wait(400)
+  const data = new DataTransfer()
+  data.setData('text/plain', '<div id="b"><i>B</i></div>\r\n<div id="c"><i>C</i></div>')
+  document.body.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, clipboardData: data }))
+  await became('kopiér og indsæt', (c) => c === move('abcbc'))
+  press('z', { ctrlKey: true })
+  await became('fortryd indsæt', (c) => c === SHOP)
+  return { ...base, steps, wrong }
+}
+
+/** Regner et sted i vinduet om til et sted på skrivebordet. Venter på, at musen rører sig. */
+async function onDesk() {
+  const moved = await new Promise<PointerEvent>((done) => addEventListener('pointermove', done, { once: true, capture: true }))
+  const k = navigator.userAgent.includes('Windows') ? devicePixelRatio : 1
+  return (x: number, y: number) => [Math.round((x + moved.screenX - moved.clientX) * k), Math.round((y + moved.screenY - moved.clientY) * k)]
+}
+
+/** Et kort trækkes hen bag de andre med den rigtige mus og kopieres med det rigtige tastatur. */
+async function realDrag(app: (first: Info) => void, base: object) {
+  const { file, after } = await api.add(SHOP, { x: 0, y: 0, bredde: 500, hoejde: 400 })
+  app({ ...after.info, screens: after.info.screens.filter((s) => s.fil === file) })
+  await until(() => document.querySelector('.layers button.arrow'), 'lag')
+  await wait(1500)
+  canvas.move({ x: 30, y: 60, z: 1 })
+  await wait(400)
+  const r = document.querySelector('.area')!.getBoundingClientRect()
+  const at = await onDesk()
+  const place = (x: number, y: number) => at(r.left + 30 + x, r.top + 60 + y)
+  // Kortene er 100 brede og står ved x = 20, 140 og 260.
+  await api.done({ ...base, fra: place(95, 145), til: place(350, 150), tomt: place(-18, -40) }, false)
+  const code = async () => (await api.code(file)).text
+  const order = (text: string) => [...text.matchAll(/<div id="(\w)">/g)].map((m) => m[1]).join('')
+  let [flyttet, kopieret] = [false, false]
+  for (let i = 0; i < 200 && !kopieret; i++) {
+    await wait(100)
+    const now = order(await code())
+    flyttet ||= now === 'bca'
+    kopieret = now === 'bcaa'
+  }
+  return { ...base, faerdig: true, flyttet, kopieret, orden: order(await code()), skaerme: (await api.start()).project!.screens.length, besked: document.querySelector('.message')?.textContent }
+}
+
 /** Musen og tastaturet styres udefra af koer.mjs, så browserens egne hændelser også bliver prøvet. */
 async function realMouse(app: (first: Info) => void, base: object) {
   const { file, after } = await api.add('<!doctype html><title>Mus</title><style>main{padding:20px}</style><main><section><h1>Overskrift</h1><p>Tekst</p></section><section><p>Andet</p></section></main>', { x: 0, y: 0, bredde: 400, hoejde: 500 })
@@ -303,9 +457,7 @@ async function realMouse(app: (first: Info) => void, base: object) {
   const r = document.querySelector('.area')!.getBoundingClientRect()
   const seen: unknown[] = []
   addEventListener('pointerdown', (e) => seen.push([e.detail, e.clientX, e.clientY]), true)
-  const moved = await new Promise<PointerEvent>((done) => addEventListener('pointermove', done, { once: true, capture: true }))
-  const k = navigator.userAgent.includes('Windows') ? devicePixelRatio : 1
-  const at = (x: number, y: number) => [Math.round((x + moved.screenX - moved.clientX) * k), Math.round((y + moved.screenY - moved.clientY) * k)]
+  const at = await onDesk()
   await api.done({ ...base, maal: at(r.left + 30 + h1.rect.x + 40, r.top + 60 + h1.rect.y + h1.rect.h / 2), tomt: at(r.left + 12, r.top + 12) }, false)
   const marks: string[] = []
   let writes = false
@@ -334,6 +486,8 @@ export async function runTests(kind: string, root: Root, project: Info, recovere
       return void (await api.done({ ...base, reports }))
     }
     if (kind === 'arbejde') return void (await api.done({ ...base, ...(await work(app, project)) }))
+    if (kind === 'flere') return void (await api.done(await several(app, base)))
+    if (kind === 'traek') return void (await api.done(await realDrag(app, base)))
     if (kind === 'hoejde') return void (await api.done(await wholePage(app, base)))
     if (kind === 'klik') return void (await api.done(await realMouse(app, base)))
     if (kind === 'ond') return void (await api.done({ ...base, ...(await hostile()) }))

@@ -29,9 +29,10 @@ export function choose(tree: Layer[], chain: string[], selected: string | null, 
   const path = pathTo(tree, [...chain].reverse().find((k) => pathTo(tree, k).length) ?? '')
   if (!path.length) return null
   if (how === 'inderst') return path.at(-1)!.key
-  // Er der ingen søskende at vælge imellem, er kassen bare pakket om det hele og springes over.
+  // Er kassen bare pakket om det hele, springes den over, så klikket rammer sektionerne i den.
+  const wraps = (l: Layer, beside: Layer[]) => beside.length === 1 || (l.kids.length > 1 && (l.tag === 'main' || /^(root|app|__next|page|wrapper)$/i.test(l.name)))
   let first = 0
-  while (first < path.length - 1 && (first ? path[first - 1].kids : tree).length === 1) first++
+  while (first < path.length - 1 && wraps(path[first], first ? path[first - 1].kids : tree)) first++
   if (path.length === 1 && path[0].tag === 'body') return null
   const current = selected ? pathTo(tree, selected) : []
   const at = path.findIndex((l) => l.key === selected)

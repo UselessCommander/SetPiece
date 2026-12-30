@@ -139,6 +139,29 @@ pub fn texts(source: &str, list: &[Wanted], cut: &[usize]) -> Result<Patch, Refu
     Ok(diff(source, &now))
 }
 
+/// Én værdi: i en regel i filen eller i elementets egen `style`.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Style {
+    pub rule: Option<usize>,
+    pub id: usize,
+    pub property: String,
+    pub value: String,
+    pub important: bool,
+}
+
+/// Flere værdier på én gang, fx på alle markerede elementer.
+pub fn styles(source: &str, list: &[Style]) -> Result<Patch, Refused> {
+    let mut now = source.to_string();
+    for s in list {
+        let patch = match s.rule {
+            Some(index) => rule(&now, false, index, &s.property, &s.value)?,
+            None => inline(&now, s.id, &s.property, &s.value, s.important)?,
+        };
+        now = patch.apply(&now).ok_or("Rettelsen passede ikke til filen.")?;
+    }
+    Ok(diff(source, &now))
+}
+
 fn same_tags(a_source: &str, a: &Html, b_source: &str, b: &Html) -> bool {
     a.tags.len() == b.tags.len() && a.tags.iter().zip(&b.tags).all(|(x, y)| x.span.of(a_source) == y.span.of(b_source))
 }

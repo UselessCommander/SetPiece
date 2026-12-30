@@ -8,13 +8,14 @@ type Props = {
   trees: Record<string, Layer[]>
   chosen: string[]
   selected: { file: string; key: string } | null
+  keys: string[]
   onScreen: (file: string, more: boolean) => void
-  onLayer: (file: string, key: string) => void
+  onLayer: (file: string, key: string, more: boolean) => void
 }
 
 export const shortName = (file: string) => file.replace(/^skaerme\//, '').replace(/\.html$/, '')
 
-export function Layers({ screens, trees, chosen, selected, onScreen, onLayer }: Props) {
+export function Layers({ screens, trees, chosen, selected, keys, onScreen, onLayer }: Props) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const list = useRef<HTMLDivElement>(null)
 
@@ -34,10 +35,10 @@ export function Layers({ screens, trees, chosen, selected, onScreen, onLayer }: 
 
   const row = (file: string, layer: Layer, depth: number): React.ReactNode => {
     const id = `${file}|${layer.key}`
-    const mine = selected?.file === file && selected.key === layer.key
+    const mine = selected?.file === file && keys.includes(layer.key)
     return (
       <div key={layer.key}>
-        <div role="treeitem" aria-selected={mine} className="layer" style={{ paddingLeft: 8 + depth * 14 }} onClick={() => onLayer(file, layer.key)}>
+        <div role="treeitem" aria-selected={mine} className="layer" style={{ paddingLeft: 8 + depth * 14 }} onClick={(e) => onLayer(file, layer.key, e.shiftKey || e.metaKey || e.ctrlKey)}>
           {arrow(id, layer.kids.length > 0)}
           <span className="what">{kind(layer.tag)}</span>
           <span className="title">{layerName(layer) === kind(layer.tag) ? '' : layerName(layer)}</span>

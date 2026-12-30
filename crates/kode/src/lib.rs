@@ -2,6 +2,7 @@
 
 pub mod css;
 pub mod editor;
+pub mod elements;
 pub mod html;
 pub mod layout;
 pub mod paste;

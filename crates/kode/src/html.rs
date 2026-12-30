@@ -57,6 +57,8 @@ pub struct Text {
 pub struct Html {
     pub tags: Vec<Tag>,
     pub texts: Vec<Text>,
+    /// Sluttags: navn og sted.
+    pub closes: Vec<(String, Span)>,
     /// Slutningen af `<!doctype>`.
     pub doctype_end: Option<usize>,
 }
@@ -116,6 +118,7 @@ pub fn read(source: &str) -> Html {
                 if let Some(at) = foreign.iter().rposition(|n| *n == name) {
                     foreign.truncate(at);
                 }
+                out.closes.push((name.into_owned(), Span::new(span.start, span.end)));
             }
             Token::Doctype(_) if out.doctype_end.is_none() => out.doctype_end = Some(span.end),
             _ => {}
