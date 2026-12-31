@@ -46,7 +46,9 @@ export const Screen = memo(function Screen({ file, x, y, width, height, full, js
 
   const loaded = async (url: string) => {
     const next = frames.current.get(url)?.contentWindow
-    if (url !== newest.current || !next || shown.current === url) return
+    if (url !== newest.current || !next) return
+    // Siden har hentet sig selv igen.
+    if (shown.current === url) { if (!full) onLoaded?.(file, next); return }
     if (full) {
       const now = await ask(next, 'full', { height }, 3000).catch(() => null)
       if (url !== newest.current) return

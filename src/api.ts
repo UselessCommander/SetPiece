@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number; kilde?: string; js?: boolean; /** `false`: skærmen er kun så høj som `hoejde`. Ellers viser den hele siden. */ fuld?: boolean }
+export type Placed = { fil: string; x: number; y: number; bredde: number; hoejde: number; kilde?: string; js?: boolean; /** `false`: skærmen er kun så høj som `hoejde`. Ellers viser den hele siden. */ fuld?: boolean; /** Et forløb begynder her. Navnet på forløbet. */ start?: string }
 export type Info = {
   name: string; folder: string; trusted: boolean; screens: Placed[]; files: string[]
   problem: string | null; undo: string | null; redo: string | null
@@ -11,6 +11,9 @@ export type After = { changes: Changed[]; info: Info }
 export type Pick = { id: number; last: number; next: number | null }
 export type Put = { ids: number[]; after: After }
 export type Wish = { mark: string | null; id: number; property: string; value: string; important: boolean }
+export type Connection = { udloeser: string; handling: string; maal: string; tast: string; pause: string; overgang: string; retning: string; varighed: string; easing: string; plads: string }
+export type ProtoLink = Connection & { id: number; tag: string; tekst: string; fra: 'data' | 'href' | 'onclick'; fil: string | null }
+export type Links = { links: ProtoLink[]; loese: { id: number; tag: string; tekst: string; peger: string }[]; ankre: { id: number; navn: string; tag: string }[]; body: number | null }
 export type RuleInfo = { file: string; line: number; selector: string; value: string | null }
 export type Recent = { name: string; path: string }
 export type Start = { project: Info | null; recent: Recent[]; recovered: boolean; test: string | null }
@@ -42,6 +45,12 @@ export const api = {
   cut: (file: string, picks: Pick[], label: string) => invoke<After>('elements_remove', { file, picks, label }),
   put: (file: string, at: Pick, side: string, codes: string[], label: string) => invoke<Put>('elements_insert', { file, spot: { at, side }, codes, label }),
   move: (file: string, picks: Pick[], at: Pick, side: string) => invoke<Put>('elements_move', { file, picks, spot: { at, side } }),
+  prototype: () => invoke<Record<string, Links>>('prototype'),
+  link: (file: string, id: number, link: Connection | null) => invoke<After>('link_set', { file, id, link }),
+  play: (file: string) => invoke('play', { file }),
+  playing: () => invoke<{ project: Info; file: string | null }>('playing'),
+  playFull: (on: boolean) => invoke('play_full', { on }),
+  openLink: (url: string) => invoke('open_link', { url }),
   step: (back: boolean) => invoke<After | null>('step', { back }),
 
   place_of: (file: string, id: number) => invoke<{ line: number; code: string; from: number; to: number }>('element', { file, id }),

@@ -1,4 +1,4 @@
-:root { font: 13px/1.45 system-ui, sans-serif; color: #e9e6dd; background: #14201c; --line: #2c3f38; --accent: #ff7a4d; --soft: #9db0a7; --mark: #0a7d5c; }
+:root { font: 13px/1.45 system-ui, sans-serif; color: #e9e6dd; background: #14201c; --line: #2c3f38; --accent: #ff7a4d; --soft: #9db0a7; --mark: #0a7d5c; --link: #2c66c4; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body, #root, .app { height: 100%; margin: 0; }
@@ -95,3 +95,25 @@ button.main, button.main:hover:enabled { background: var(--accent); color: #1a0f
 .welcome h1 { margin: 0; font-size: 34px; letter-spacing: -.02em; color: var(--accent); }
 .welcome h2 { margin: 0 0 4px; font-size: 14px; } .welcome section { display: grid; gap: 6px; } .welcome p { margin: 0; }
 body:has(.welcome) { overflow: auto; }
+
+.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+.arrows path { fill: none; stroke: var(--link); stroke-width: 2; } .arrows [data-overlay='true'] path:not(.grip) { stroke-dasharray: 5 4; }
+.arrows .grip { stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.arrows [data-on='true'] path:not(.grip), .arrows g:hover path:not(.grip) { stroke: var(--accent); stroke-width: 3; }
+.arrows.pulling path { stroke: var(--accent); }
+.knob { position: absolute; z-index: 2; width: 16px; height: 16px; margin: -8px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; padding: 0; cursor: crosshair; }
+.knob:hover:enabled { background: var(--accent); transform: scale(1.25); }
+.name .flow { position: absolute; left: 0; bottom: 26px; padding: 3px 9px; background: var(--link); color: #fff; font-weight: 550; } .name .flow:hover:enabled { background: #1d4fa0; }
+.problem { white-space: normal; }
+.player { height: 100%; display: grid; grid-template-rows: 44px minmax(0, 1fr); background: #0c1512; }
+.player .top select { width: auto; }
+.player[data-full='true'] { grid-template-rows: minmax(0, 1fr); } .player[data-full='true'] .top { position: absolute; z-index: 5; left: 0; right: 0; top: 0; height: 44px; background: #14201c; opacity: 0; } .player[data-full='true'] .top:is(:hover, :focus-within) { opacity: 1; }
+.stage { position: relative; min-height: 0; min-width: 0; display: grid; place-items: center; overflow: hidden; }
+.room { position: relative; } .device { transform-origin: 0 0; width: max-content; }
+.glass { position: relative; overflow: hidden; background: #fff; }
+.device[data-frame='telefon'] { padding: 12px; border-radius: 52px; background: #050807; box-shadow: 0 0 0 2px #3a4a44; } .device[data-frame='telefon'] .glass { border-radius: 40px; }
+.device[data-frame='computer'] { padding: 14px 14px 42px; border-radius: 18px; background: #1c2723; box-shadow: 0 0 0 2px #3a4a44; } .device[data-frame='computer'] .glass { border-radius: 5px; }
+.sheet { position: absolute; left: 0; top: 0; } .sheet .screen { box-shadow: none; } .sheet .screen iframe { pointer-events: auto; }
+.sheet[data-over='true'] { inset: 0; margin: auto; } .sheet[data-plads='bund'] { top: auto; margin: 0 auto; } .sheet[data-plads='top'] { bottom: auto; margin: 0 auto; } .sheet[data-plads='hoejre'] { left: auto; margin: auto 0; } .sheet[data-plads='venstre'] { right: auto; margin: auto 0; }
+.dim { position: absolute; inset: 0; background: #0009; }
+.hint { position: absolute; bottom: 4px; color: var(--soft); }

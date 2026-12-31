@@ -103,6 +103,29 @@ const hand = await run('traek', 60, (r) => r.faerdig, true, async (now, i) => {
   } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
 })
 want(hand?.flyttet && hand?.kopieret, `Træk og kopiér: ${JSON.stringify(hand)}`)
+const linked = await run('forbind', 90, (r) => r.steps)
+want(linked?.wrong?.length === 0, `Prototype: ${JSON.stringify(linked?.wrong ?? linked)}`)
+// Rigtig mus: træk en pil, tryk på Afspil, og klik to gange i afspillerens eget vindue.
+let step = 0
+const played = await run('afspil', 60, (r) => r.faerdig, true, async (now, i) => {
+  try {
+    if (!now?.prik) return mouse.move(500 + (i % 5) * 7, 400)
+    if (step === 0) {
+      step = 1
+      mouse.click(...now.knap, 1)
+      await sleep(1000)
+      mouse.drag(...now.prik, ...now.til)
+      await sleep(2500)
+      mouse.click(...now.afspil, 1)
+    } else if (step === 1 && now.midt) {
+      step = 2
+      mouse.click(...now.midt, 1)
+      await sleep(2000)
+      mouse.click(...now.midt, 1)
+    }
+  } catch (e) { console.log(`Musen kunne ikke styres: ${e}`) }
+})
+want(played?.passer, `Afspil: ${JSON.stringify(played)}`)
 const code = await run('kode', 480, (r) => r.reports)
 want(code?.reports?.every((r) => !r.wrong.length), `Kode: ${JSON.stringify(code?.reports?.flatMap((r) => r.wrong) ?? code)}`)
 const box = await run('ramme', 40, (r) => 'passer' in r)

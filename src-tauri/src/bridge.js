@@ -37,6 +37,14 @@
     constructor(done, options) { super(done, { ...options, root: options?.root ?? document }) }
   }
 
+  // Tjek prototype skal vide, om sidens egen kode lytter på en knap.
+  const heard = new WeakSet()
+  const listen = EventTarget.prototype.addEventListener
+  EventTarget.prototype.addEventListener = function addEventListener(type, ...rest) {
+    if (/^(click|submit|pointer(down|up)|mouse(down|up)|touch(start|end))$/.test(type) && this instanceof Element) heard.add(this)
+    return listen.call(this, type, ...rest)
+  }
+
   const idOf = (el) => (el.hasAttribute(ID) ? Number(el.getAttribute(ID)) : null)
   const blank = (text) => !/[^ \t\n\r\f]/.test(text)
   const IMPLIED = /^(HTML|HEAD|BODY|TBODY|COLGROUP)$/
@@ -537,6 +545,90 @@
     }
   }
 
+  // ---------- Afspil ----------
+
+  /** Forbindelserne på siden: nummer og udløser. Appen bestemmer selv, hvad der sker, når en af dem bliver udløst. */
+  let links = null
+  let areas = false
+  const spots = document.createElement('style')
+  spots.textContent = '[data-sp-omraade]{outline:2px solid #ff7a4d!important;outline-offset:2px!important;box-shadow:inset 0 0 0 999px #ff7a4d33!important}'
+  const linkAt = (start, trigger) => {
+    for (let el = start; el?.closest; el = el.parentElement ?? el.getRootNode().host) {
+      const link = links.get(idOf(el))
+      if (link?.udloeser === trigger) return { el, link }
+    }
+    return null
+  }
+  const fire = (id) => post({ sp: 'proto', id }, '*')
+  function mark(on) {
+    if (!spots.isConnected) (document.head ?? document.documentElement).append(spots)
+    for (const el of document.querySelectorAll('[data-sp-omraade]')) el.removeAttribute('data-sp-omraade')
+    if (on) for (const el of document.querySelectorAll(`[${ID}], a[href]`)) if (el !== document.body && links.has(idOf(el))) el.setAttribute('data-sp-omraade', '')
+  }
+  function play({ list, show }) {
+    const begun = !links
+    links = new Map(list.map((l) => [l.id, l]))
+    areas = !!show
+    mark(areas)
+    for (const l of list) if (l.udloeser === 'scroll' && !l.seen) watch(byId(l.id), l.id)
+    if (begun) start()
+    return true
+  }
+  /** Først når elementet har været ude af syne og bliver rullet frem. */
+  const watched = new WeakSet()
+  function watch(el, id) {
+    if (!el || watched.has(el)) return
+    watched.add(el)
+    let away = false
+    new Watch(([e]) => { if (!e.isIntersecting) away = true; else if (away) { away = false; fire(id) } }, { root: document, threshold: 0.4 }).observe(el)
+  }
+  const typed = (el) => !!el?.closest?.('input, textarea, select, [contenteditable]')
+  function start() {
+    const on = (type, work) => listen.call(window, type, work, true)
+    on('click', (e) => {
+      const target = e.composedPath()[0]
+      const found = linkAt(target.nodeType === 1 ? target : target.parentElement, 'klik')
+      const anchor = target.closest?.('a[href]')
+      const href = anchor?.getAttribute('href').trim() ?? ''
+      if (found && found.link.fra !== 'href') {
+        if (anchor || found.el.closest('button, input')) e.preventDefault()
+        // Forbindelsen gælder i stedet for det, knappen ellers gjorde. Ellers når en menu at blinke, før skærmen skifter.
+        if (found.link.fra === 'onclick' || /^(gaa-til|tilbage|aabn-overlay)$/.test(found.link.handling)) e.stopImmediatePropagation()
+        return fire(found.link.id)
+      }
+      if (found || (anchor && !href.startsWith('#'))) {
+        // Et almindeligt link. Stopper sidens egen kode det selv, som faner og menuer gør, sker der ikke mere.
+        let stopped = false
+        e.preventDefault()
+        Object.defineProperty(e, 'preventDefault', { value: () => { stopped = true } })
+        setTimeout(() => {
+          if (stopped || /^javascript:/i.test(href)) return
+          if (found) fire(found.link.id)
+          else post({ sp: 'proto', href: href.slice(0, 2000) }, '*')
+        })
+        return
+      }
+      if (anchor) return
+      // Et klik ved siden af viser kort, hvor der kan klikkes.
+      if (!areas && !target.closest?.('button, input, select, textarea, label, summary, [onclick]')) { mark(true); setTimeout(() => mark(areas), 350) }
+    })
+    on('pointerdown', (e) => { const found = linkAt(e.target, 'tryk'); if (found) fire(found.link.id) })
+    let over = null
+    on('pointerover', (e) => {
+      const found = linkAt(e.target, 'hover')
+      if (found && found.el !== over) fire(found.link.id)
+      over = found?.el ?? null
+    })
+    on('keydown', (e) => {
+      if (typed(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
+      const key = e.key === ' ' ? 'mellemrum' : e.key.toLowerCase()
+      const link = [...links.values()].find((l) => l.udloeser === 'tast' && l.tast.toLowerCase() === key)
+      if (link) { e.preventDefault(); fire(link.id) } else if (key === 'escape' || key === 'r') post({ sp: 'proto', key }, '*')
+    })
+    on('submit', (e) => e.preventDefault())
+  }
+  const anchored = (to) => { const id = String(to).replace(/^#/, ''); return document.getElementById(id) ?? document.getElementsByName(id)[0] ?? (id === 'top' ? document.documentElement : null) }
+
   const page = () => document.scrollingElement ?? document.documentElement
   const byId = (id) => document.querySelector(`[${ID}="${Number(id)}"]`)
   const everything = () => [...document.querySelectorAll('*')]
@@ -580,7 +672,13 @@
     take,
     caret,
     writeEnd: end,
+    play,
+    slide: ({ to }) => { anchored(to)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return true },
+    // Siden kører selv den JS, der står på dens eget element. Er JS slået fra, afviser browseren det.
+    code: ({ id, js }) => { new Function(String(js)).call(byId(id)); return true },
+    listens: ({ ids }) => ids.filter((id) => { for (let el = byId(id); el && el !== document.body; el = el.parentElement) if (heard.has(el) || el.onclick || el.onsubmit) return true; return false }),
     // Kun til prøverne.
+    press: ({ id }) => { byId(id)?.click(); return true },
     all: () => everything().map((el) => describe(el)),
     snapshot: () => {
       const out = []

@@ -333,7 +333,7 @@ fn place(decls: &[css::Decl], text: &str, property: &str) -> Result<Option<Span>
 }
 
 /// Fra en plads i den læste tekst til pladsen i filen.
-fn raw_at(pieces: &[html::Piece], at: usize, end: usize) -> usize {
+pub(crate) fn raw_at(pieces: &[html::Piece], at: usize, end: usize) -> usize {
     let mut seen = 0;
     for piece in pieces {
         if seen >= at {
@@ -344,7 +344,7 @@ fn raw_at(pieces: &[html::Piece], at: usize, end: usize) -> usize {
     end
 }
 
-fn finish(source: &str, page: &Html, patch: Patch) -> Result<Patch, Refused> {
+pub(crate) fn finish(source: &str, page: &Html, patch: Patch) -> Result<Patch, Refused> {
     let next = html::read(&patch.apply(source).ok_or("Rettelsen passede ikke til filen.")?);
     let same = next.tags.len() == page.tags.len() && next.texts.len() == page.texts.len() && next.tags.iter().zip(&page.tags).all(|(a, b)| a.name == b.name);
     if same { Ok(patch) } else { Err("Rettelsen ville ændre mere end det ene element.".into()) }

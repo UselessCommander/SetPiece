@@ -1,6 +1,9 @@
 /** Prøverne fra planen, kørt inde i den rigtige app på hvert system. Startes med SETPIECE_PROEVE. */
 import type { Root } from 'react-dom/client'
 import { EditorView } from '@codemirror/view'
+import { emit, listen } from '@tauri-apps/api/event'
+import { getAllWindows } from '@tauri-apps/api/window'
+import { Player } from './Player'
 import { api, type Changed, type Info } from './api'
 import { ask, checkFound, checkWinner, type Found } from './ask'
 import { measureZoom } from './measure'
@@ -416,6 +419,161 @@ async function onDesk() {
   return (x: number, y: number) => [Math.round((x + moved.screenX - moved.clientX) * k), Math.round((y + moved.screenY - moved.clientY) * k)]
 }
 
+const PAGE = (title: string, body: string, more = '') => `<!doctype html>\n<html><head><title>${title}</title></head>\n<body${more}>\n${body}\n</body></html>\n`
+
+/** Forbindelser: træk en pil, ret den, tjek prototypen, og spil den igennem. */
+async function prototyping(app: (first: Info) => void, play: (first: Info, file: string) => void, base: object) {
+  const pages = [
+    PAGE('Proto et', `<button id="frem" style="margin:40px;padding:20px">Frem</button>
+<a id="link" href="proto-tre.html">Tre</a> <button>Død</button> <a href="findes-ikke.html">Væk</a>
+<button id="over" data-aabn-overlay="proto-tre" data-plads="bund">Overlay</button>
+<button id="spring" onclick="location.href='proto-to.html'">Spring</button> <button id="lyt">Lytter</button>
+<button id="kode" data-koer-js="this.textContent='Kørt'">Kode</button>
+<script>document.querySelector('#lyt').addEventListener('click', () => { location.href = 'proto-to.html' }); const a = document.createElement('a'); a.href = 'proto-to.html'; a.textContent = 'Lavet af JS'; document.body.append(a)</script>`),
+    PAGE('Proto to', '<button id="hjem" data-tilbage data-overgang="glid">Tilbage</button><p>Tekst</p><div style="height:2000px"></div>'),
+    PAGE('Proto tre', '<p>Ingen vej tilbage</p>'),
+    PAGE('Proto fire', '<p>Vent</p>', ' data-gaa-til="proto-et" data-udloeser="pause" data-pause="600"'),
+  ]
+  const files: string[] = []
+  let info!: Info
+  for (const [i, html] of pages.entries()) { const added = await api.add(html, { x: -9000 + i * 500, y: 0, bredde: 400, hoejde: 500 }); files.push(added.file); info = added.after.info }
+  info = { ...info, screens: info.screens.filter((s) => files.includes(s.fil)) }
+  const [et, to, tre, fire] = files
+  const steps: Record<string, unknown> = { filer: files }
+  const wrong: string[] = []
+  const check = (name: string, ok: unknown, seen?: unknown) => { steps[name] = ok ? 'ok' : seen ?? 'fejl'; if (!ok) wrong.push(`${name}: ${JSON.stringify(seen)}`) }
+  const code = async (file: string) => (await api.code(file)).text
+  const became = async (name: string, file: string, ok: (code: string) => boolean) => {
+    for (let i = 0; i < 40; i++) { if (ok(await code(file))) { steps[name] = 'ok'; return void (await wait(900)) } await wait(100) }
+    check(name, false, [document.querySelector('.message')?.textContent, await code(file)])
+  }
+  const eventually = async (ok: () => unknown) => { for (let i = 0; i < 50; i++) { if (ok()) return true; await wait(100) } return false }
+  app(info)
+  await until(() => document.querySelector('.layers button.arrow'), 'lag')
+  await wait(1800)
+  canvas.move({ x: 9040, y: 40, z: 1 })
+  const area = document.querySelector<HTMLElement>('.area')!
+  const frame = () => [...document.querySelectorAll<HTMLElement>('.world .screen')].find((e) => e.dataset.file === et)!.querySelector<HTMLIFrameElement>('iframe:last-of-type')!.contentWindow
+  const button1 = ((await ask(frame(), 'all')) as unknown[]).map((v) => checkFound(v)!).find((e) => e.tag === 'button')!
+  const r = area.getBoundingClientRect()
+  const at = (x: number, y: number, more = {}) => ({ bubbles: true, button: 0, clientX: r.left + 40 + x, clientY: r.top + 40 + y, ...more })
+  area.dispatchEvent(new PointerEvent('pointerdown', at(button1.rect.x + 5, button1.rect.y + 5, { ctrlKey: true })))
+  dispatchEvent(new PointerEvent('pointerup'))
+  await wait(600)
+  ;(await until(() => button('Prototype'), 'Prototype')).click()
+  const knob = await until(() => document.querySelector<HTMLElement>('.knob'), 'prikken')
+  check('pile fra links', await eventually(() => [...document.querySelectorAll<SVGGElement>('.arrows:not(.pulling) g')].filter((g) => g.style.display !== 'none').length === 4), document.querySelector('.arrows')?.outerHTML)
+  const pull = async (x: number, y: number) => {
+    const k = knob.getBoundingClientRect()
+    ;(document.querySelector('.knob') ?? knob).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: k.left + 8, clientY: k.top + 8 }))
+    for (let i = 1; i <= 5; i++) { dispatchEvent(new PointerEvent('pointermove', at(200 + ((x - 200) * i) / 5, y))); await wait(40) }
+    const seen = document.querySelector('.arrows.pulling path')?.getAttribute('d')
+    dispatchEvent(new PointerEvent('pointerup', at(x, y)))
+    return seen
+  }
+  check('pilen ses, mens den trækkes', await pull(700, 200))
+  await became('træk en pil', et, (c) => c === pages[0].replace('padding:20px"', 'padding:20px" data-gaa-til="proto-to"'))
+  const pick = (label: string, value: string) => { const el = fieldNamed(label, 'select') as unknown as HTMLSelectElement; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value); el.dispatchEvent(new Event('change', { bubbles: true })) }
+  await until(() => fieldNamed('Bevægelse', 'select'), 'overgang')
+  pick('Bevægelse', 'skub')
+  await became('vælg overgang', et, (c) => c.includes('data-gaa-til="proto-to" data-overgang="skub"'))
+  ;(await until(() => button('Find det, der mangler'), 'Tjek')).click()
+  await wait(700)
+  const found = [...document.querySelectorAll('.problem span')].map((e) => e.textContent!)
+  const mine = (text: string) => found.some((f) => f.startsWith(text))
+  check('tjek finder det, der mangler', mine('Død mangler') && mine('Væk peger') && mine('proto-tre har ingen vej tilbage') && mine('proto-fire har ingen vej ind') && !mine('Lytter') && !mine('Frem') && !mine('proto-to '), found)
+
+  // ---------- Afspil ----------
+  try {
+  info = (await api.playing()).project
+  info = { ...info, screens: info.screens.filter((s) => files.includes(s.fil)) }
+  play(info, et)
+  const now = () => document.querySelector('.player .top strong')?.textContent
+  const sheets = () => [...document.querySelectorAll<HTMLElement>('.sheet')]
+  const inside = (type: string, data = {}) => ask(sheets().at(-1)!.querySelector<HTMLIFrameElement>('iframe:last-of-type')!.contentWindow, type, data)
+  const all = async () => ((await inside('all')) as unknown[]).map((v) => checkFound(v)!)
+  const press1 = async (text: string) => { const el = (await all()).find((e) => e.texts[0]?.text === text); if (el?.id != null) await inside('press', { id: el.id }); else throw `${text} findes ikke på ${now()}` }
+  const reach = async (name: string, file: string, count = 1) => { check(name, await eventually(() => now() === file.replace(/^skaerme\/|\.html$/g, '') && sheets().length === count && sheets().every((s) => s.style.visibility !== 'hidden')), [now(), sheets().length, document.querySelector('.message')?.textContent]); await wait(500) }
+  await reach('begynder', et)
+  await wait(800)
+  await press1('Frem')
+  await reach('gå til med skub', to)
+  await inside('scroll', { to: 300 })
+  const p = (await all()).find((e) => e.tag === 'p')!
+  await api.element(to, p.id!, 'color', '#ff0000', true)
+  await emit('aendret', [to])
+  await wait(1800)
+  check('rettelsen ses, og skærmen bliver', now() === 'proto-to' && (await all()).find((e) => e.tag === 'p')?.color === 'rgb(255, 0, 0)' && (await inside('scroll')) === 300, [now(), await inside('scroll')])
+  await press1('Tilbage')
+  await reach('tilbage', et)
+  await press1('Spring')
+  await reach('sidens egen onclick', to)
+  button('Tilbage')!.click()
+  await reach('tilbage i linjen', et)
+  await press1('Lytter')
+  await reach('sidens egen JS skifter side', to)
+  button('Tilbage')!.click()
+  await reach('tilbage igen', et)
+  await inside('code', { id: 0, js: "document.querySelector('a:last-of-type').click()" })
+  await reach('link lavet af JS', to)
+  button('Tilbage')!.click()
+  await reach('tilbage fra JS-link', et)
+  await wait(2000)
+  await press1('Væk')
+  check('link til en skærm, der ikke findes', await eventually(() => document.querySelector('.message')?.textContent?.includes('findes-ikke')) && now() === 'proto-et')
+  await press1('Overlay')
+  await reach('overlay', tre, 2)
+  document.querySelector('.dim')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  await reach('luk overlay', et)
+  await press1('Kode')
+  await wait(200)
+  check('kør JS', (await all()).some((e) => e.texts[0]?.text === 'Kørt'), document.querySelector('.message')?.textContent)
+  await press1('Tre')
+  await reach('almindeligt link', tre)
+  press('r')
+  await reach('genstart', et)
+  await emit('afspil', fire)
+  await reach('efter en pause', et)
+  check('knapper på linjen', button('Vis klikbare områder') && button('Fuld skærm'))
+  } catch (e) { wrong.push(`Stoppede: ${e}`) }
+  return { ...base, steps, wrong }
+}
+
+/** Den rigtige mus trækker en pil, trykker på Afspil og klikker på skærmen i afspillerens eget vindue. */
+async function realPlay(app: (first: Info) => void, base: object) {
+  const big = 'display:block;height:100vh;background:#cde'
+  const one = await api.add(PAGE('Mus et', `<button style="${big};width:100%;border:0">Videre</button>`, ' style="margin:0"'), { x: -9000, y: 0, bredde: 300, hoejde: 300 })
+  const two = await api.add(PAGE('Mus to', `<a style="${big.replace('cde', 'edc')}" href="mus-et.html">Hjem</a>`, ' style="margin:0"'), { x: -8600, y: 0, bredde: 300, hoejde: 300 })
+  app({ ...two.after.info, screens: two.after.info.screens.filter((s) => [one.file, two.file].includes(s.fil)) })
+  await until(() => document.querySelector('.layers button.arrow'), 'lag')
+  await wait(1500)
+  ;(await until(() => button('Prototype'), 'Prototype')).click()
+  canvas.move({ x: 9020, y: 60, z: 1 })
+  await wait(400)
+  const r = document.querySelector('.area')!.getBoundingClientRect()
+  const at = await onDesk()
+  const place = (x: number, y: number) => at(r.left + 20 + x, r.top + 60 + y)
+  const b = button('Afspil')!.getBoundingClientRect()
+  const seen: string[] = []
+  void listen<string>('afspiller', ({ payload }) => { seen.push(payload) })
+  const spots = { knap: place(150, 150), prik: place(300, 150), til: place(550, 150), afspil: at(b.left + b.width / 2, b.top + b.height / 2) }
+  await api.done({ ...base, ...spots }, false)
+  let forbundet = false
+  let midt: number[] | null = null
+  for (let i = 0; i < 350 && seen.length < 3; i++) {
+    await wait(100)
+    forbundet ||= (await api.code(one.file)).text.includes('data-gaa-til="mus-to"')
+    if (forbundet && seen.length && !midt) {
+      await wait(1000)
+      const w = (await getAllWindows()).find((w) => w.label.startsWith('afspil-'))!
+      const [p, s, k] = [await w.innerPosition(), await w.innerSize(), navigator.userAgent.includes('Mac') ? await w.scaleFactor() : 1]
+      midt = [Math.round((p.x + s.width / 2) / k), Math.round((p.y + s.height / 2) / k)]
+      await api.done({ ...base, ...spots, forbundet, midt }, false)
+    }
+  }
+  return { ...base, faerdig: true, forbundet, midt, set: seen, passer: seen.map((f) => f.replace(/^skaerme\/|\.html$/g, '')).join() === 'mus-et,mus-to,mus-et', besked: document.querySelector('.message')?.textContent }
+}
+
 /** Et kort trækkes hen bag de andre med den rigtige mus og kopieres med det rigtige tastatur. */
 async function realDrag(app: (first: Info) => void, base: object) {
   const { file, after } = await api.add(SHOP, { x: 0, y: 0, bredde: 500, hoejde: 400 })
@@ -487,6 +645,8 @@ export async function runTests(kind: string, root: Root, project: Info, recovere
     }
     if (kind === 'arbejde') return void (await api.done({ ...base, ...(await work(app, project)) }))
     if (kind === 'flere') return void (await api.done(await several(app, base)))
+    if (kind === 'forbind') return void (await api.done(await prototyping(app, (first, file) => root.render(<Player project={first} file={file} />), base)))
+    if (kind === 'afspil') return void (await api.done(await realPlay(app, base)))
     if (kind === 'traek') return void (await api.done(await realDrag(app, base)))
     if (kind === 'hoejde') return void (await api.done(await wholePage(app, base)))
     if (kind === 'klik') return void (await api.done(await realMouse(app, base)))

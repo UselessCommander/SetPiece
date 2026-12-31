@@ -8,6 +8,7 @@ mod settings;
 use kode::layout::{self, Placed};
 use kode::project::{Change, Project, Step};
 use kode::elements::{self, Pick};
+use kode::prototype::{self, Connection, Links};
 use kode::{css, editor, html, line_of, paste, patch};
 use serde::{Deserialize, Serialize};
 use settings::Settings;
@@ -18,6 +19,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 pub struct AppState {
     project: Mutex<Option<Project>>,
@@ -26,6 +28,8 @@ pub struct AppState {
     drafts: Mutex<HashMap<String, (String, String)>>,
     views: Mutex<HashMap<String, protocol::View>>,
     pulse: AtomicU64,
+    /// Skærmen, afspilleren begynder på.
+    playing: Mutex<Option<String>>,
     /// Vinduet er lige skiftet ud, fordi det frøs.
     recovered: AtomicBool,
     /// Hvilken automatisk prøve der kører. Kun fra miljøvariablen SETPIECE_PROEVE.
@@ -264,7 +268,8 @@ fn project_example(app: AppHandle) -> Result<Info> {
 }
 
 #[tauri::command(async)]
-fn project_close(state: State<AppState>) -> Vec<settings::Recent> {
+fn project_close(app: AppHandle, state: State<AppState>) -> Vec<settings::Recent> {
+    guard::close_player(&app);
     if let Some(mut old) = state.project.lock().unwrap().take() {
         save_drafts(&state, &mut old);
     }
@@ -413,8 +418,21 @@ fn screen_rename(state: State<AppState>, file: String, name: String) -> Result<A
         let mut screens = layout::read(project).0.skaerme;
         screens.iter_mut().filter(|p| p.fil == file).for_each(|p| p.fil = next.clone());
         let text = project.text(&file)?.to_string();
+        let known = project.screens();
+        let mut fresh = text.clone();
+        if let Some(patch) = prototype::renamed(&text, &file, &next, &known)? {
+            fresh = patch.apply(&text).ok_or("Rettelsen passede ikke til filen.")?;
+        }
         // Den nye laves først, så den gamle kun forsvinder, hvis navnet er ledigt.
-        Ok(vec![Change::Create { file: next.clone(), text: text.clone() }, Change::Remove { file: file.clone(), text }, layout::save(project, screens)?])
+        let mut changes = vec![Change::Create { file: next.clone(), text: fresh }, Change::Remove { file: file.clone(), text }, layout::save(project, screens)?];
+        // Forbindelser til skærmen følger med over på det nye navn.
+        for other in known.iter().filter(|f| **f != file) {
+            let Ok(text) = project.text(other) else { continue };
+            if let Some(patch) = prototype::renamed(text, &file, &next, &known)? {
+                changes.push(Change::Edit { file: other.clone(), patch });
+            }
+        }
+        Ok(changes)
     })?;
     Ok(Added { file: next, after })
 }
@@ -573,6 +591,58 @@ fn step(state: State<AppState>, back: bool) -> Result<Option<After>> {
         let done = if back { project.undo()? } else { project.redo()? };
         Ok(done.map(|s| after(&state, project, &s.changes)))
     })
+}
+
+// ---------- Prototype og Afspil ----------
+
+/// Forbindelserne på alle skærme.
+#[tauri::command(async)]
+fn prototype(state: State<AppState>) -> Result<HashMap<String, Links>> {
+    with(&state, |project| {
+        let screens = project.screens();
+        Ok(screens.iter().filter_map(|f| Some((f.clone(), prototype::read(project.text(f).ok()?, &screens)))).collect())
+    })
+}
+
+#[tauri::command(async)]
+fn link_set(state: State<AppState>, file: String, id: usize, link: Option<Connection>) -> Result<After> {
+    let label = if link.is_some() { "Forbindelse" } else { "Fjern forbindelse" };
+    edit(&state, label, &file, |source| prototype::set(source, id, link.as_ref()))
+}
+
+/// Åbner afspilleren i sit eget vindue. Er den åben, begynder den forfra på skærmen.
+#[tauri::command(async)]
+fn play(app: AppHandle, state: State<AppState>, file: String) -> Result<()> {
+    with(&state, |project| only_screens(project, std::slice::from_ref(&file)))?;
+    *state.playing.lock().unwrap() = Some(file.clone());
+    guard::open_player(&app, &file).map_err(|e| format!("Afspil kunne ikke åbnes: {e}"))
+}
+
+#[derive(Serialize)]
+struct Playing {
+    project: Info,
+    file: Option<String>,
+}
+
+#[tauri::command(async)]
+fn playing(state: State<AppState>) -> Result<Playing> {
+    let file = state.playing.lock().unwrap().clone();
+    with(&state, |project| Ok(Playing { project: info(&state, project), file }))
+}
+
+#[tauri::command(async)]
+fn play_full(window: tauri::WebviewWindow, on: bool) -> Result<()> {
+    window.set_fullscreen(on).map_err(|e| e.to_string())
+}
+
+/// Et link fra en prototype åbner i computerens egen browser.
+#[tauri::command(async)]
+fn open_link(app: AppHandle, url: String) -> Result<()> {
+    let low = url.to_ascii_lowercase();
+    if !["https://", "http://", "mailto:", "tel:"].iter().any(|p| low.starts_with(p)) {
+        return Err("Adressen kan ikke åbnes.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 // ---------- Kode-fanen ----------
@@ -741,6 +811,7 @@ fn main() {
             drafts: Mutex::default(),
             views: Mutex::default(),
             pulse: AtomicU64::new(0),
+            playing: Mutex::default(),
             recovered: AtomicBool::new(false),
             test: std::env::var("SETPIECE_PROEVE").ok().filter(|t| !t.is_empty()),
         })
@@ -750,12 +821,14 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, project_new, project_open, project_example, project_close, project_trust, screen_url, screen_closed, screen_add, screens_remove, screens_copy,
-            screen_rename, screens_place, edit_text, edit_texts, rule_info, edit_rule, edit_element, edit_styles, elements_code, elements_remove, elements_insert, elements_move, step, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
+            screen_rename, screens_place, edit_text, edit_texts, rule_info, edit_rule, edit_element, edit_styles, elements_code, elements_remove, elements_insert, elements_move, step, prototype, link_set, play, playing, play_full, open_link, element, tag_at, code, draft, type_code, pulse, replace_window, sharpen, test_done, canary
         ])
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
             // Skiftes et frosset vindue ud, bliver kladderne og vises i det nye.
-            if let WindowEvent::CloseRequested { .. } = event {
+            if let (WindowEvent::CloseRequested { .. }, true) = (event, window.label().starts_with(guard::MAIN)) {
+                guard::close_player(window.app_handle());
                 let state = window.state::<AppState>();
                 let mut open = state.project.lock().unwrap();
                 if let Some(project) = open.as_mut() {

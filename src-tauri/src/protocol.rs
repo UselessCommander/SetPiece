@@ -72,6 +72,15 @@ pub fn respond(state: &AppState, request: &Request<Vec<u8>>) -> Response<Vec<u8>
             }
             return response.body(body).ok();
         }
+        // Siden er på vej væk med sin egen JS, fx `location.href = 'kontakt.html'`. Afspilleren får navnet og skifter selv skærm.
+        if file.to_lowercase().ends_with(".html") || file.to_lowercase().ends_with(".htm") {
+            let nonce = secret();
+            let name = serde_json::to_string(file).ok()?.replace('<', "\\u003c");
+            let body = format!("<!doctype html><script nonce=\"{nonce}\">parent.postMessage({{ sp: 'proto', href: {name}, left: true }}, '*')</script>");
+            // Uden CORS, så den kun kan åbnes som side og ikke hentes af en skærm.
+            let response = Response::builder().header(header::CACHE_CONTROL, "no-store").header(header::CONTENT_TYPE, "text/html; charset=utf-8");
+            return response.header(header::CONTENT_SECURITY_POLICY, format!("default-src 'none'; script-src 'nonce-{nonce}'")).body(body.into_bytes()).ok();
+        }
         let kind = mime(file)?;
         let body = if file.ends_with(".css") {
             serve::stylesheet(project.text(file).ok()?, file).into_bytes()

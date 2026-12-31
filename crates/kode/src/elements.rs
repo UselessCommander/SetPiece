@@ -35,11 +35,11 @@ pub struct Spot {
 
 /// Hvor et element ligger i filen.
 #[derive(Clone, Copy, Debug)]
-struct Place {
+pub(crate) struct Place {
     all: Span,
     /// Mellem starttag og sluttag.
-    inner: Span,
-    parent: Option<usize>,
+    pub(crate) inner: Span,
+    pub(crate) parent: Option<usize>,
     /// Så langt når elementet. Mangler et sluttag som `</b>`, breder det fede sig ud over sin plads i filen.
     reach: usize,
 }
@@ -55,7 +55,7 @@ const BLOCK: &[&str] = &[
 const WALL: &[&str] = &["table", "td", "th", "caption", "template", "html", "object", "marquee", "applet"];
 
 /// Følger browserens regler for tags, der må undværes, fx `</li>` og `</p>`.
-fn places(source: &str, page: &Html) -> Vec<Place> {
+pub(crate) fn places(source: &str, page: &Html) -> Vec<Place> {
     let mut found: Vec<Place> = page.tags.iter().map(|t| Place { all: t.span, inner: Span::new(t.span.end, t.span.end), parent: None, reach: t.span.end }).collect();
     let mut open: Vec<usize> = Vec::new();
     let name = |i: usize| page.tags[i].name.as_str();

@@ -1,7 +1,7 @@
-import { listen } from '@tauri-apps/api/event'
+import { emit, listen } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type After, api, type Changed, type Info, type Pick, type Placed, type Put } from './api'
-import { ask, checkChain, checkFound, checkKeys, checkNudges, checkRects, checkSpot, checkTree, checkWrite, checkWritten, type Found, type Layer, type Target } from './ask'
+import { type After, api, type Changed, type Connection, type Info, type Links, type Pick, type Placed, type Put } from './api'
+import { ask, checkChain, checkFound, checkKeys, checkNudges, checkRects, checkSpot, checkTree, checkWrite, checkWritten, type Box, type Found, type Layer, type Target } from './ask'
 import { Code } from './Code'
 import { Compare } from './Compare'
 import { Design } from './Design'
@@ -9,6 +9,9 @@ import { Layers, shortName } from './Layers'
 import { choose, kind, pathTo } from './tree'
 import { type Frames, measureZoom } from './measure'
 import { convertPrompt, mockupPrompt } from './prompts'
+import { Arrows, type ArrowsHandle, curve } from './Arrows'
+import { Check, LinkEditor, StartPoint } from './Prototype'
+import { check, EMPTY, flows, nameOf, type Problem } from './links'
 import { Screen } from './Screen'
 import { ScreenPanel } from './ScreenPanel'
 import { inOrder, pickOf, type Sel, whyNot, wishes } from './selection'
@@ -43,7 +46,12 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const [zoom, setZoom] = useState(1)
   const [frames, setFrames] = useState<Frames | null>(null)
   const [tool, setTool] = useState<Tool>('markér')
-  const [tab, setTab] = useState<'design' | 'kode'>('design')
+  const [tab, setTab] = useState<'design' | 'prototype' | 'kode'>('design')
+  const [links, setLinks] = useState<Record<string, Links>>({})
+  /** Hvor de elementer, der har en pil, er på deres skærm. */
+  const [spots, setSpots] = useState<Record<string, Map<string, Box>>>({})
+  /** Elementer, som sidens egen JS lytter på. Sat, når prototypen er tjekket. */
+  const [busy, setBusy] = useState<ReadonlySet<string> | null>(null)
   const [big, setBig] = useState(false)
   const [codeFile, setCodeFile] = useState('')
   /** Tekst, der skal findes i koden. */
@@ -63,6 +71,9 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
   const into = useRef<HTMLDivElement>(null)
   const over = useRef<HTMLDivElement>(null)
   const drawn = useRef<HTMLDivElement>(null)
+  const arrows = useRef<ArrowsHandle>(null)
+  const knob = useRef<HTMLButtonElement>(null)
+  const pulling = useRef<SVGPathElement>(null)
   /** Vis det hele, efterhånden som siderne får deres højde. Kun til brugeren selv flytter lærredet. */
   const follow = useRef<string | null>('alle')
   /** Så langt er de markerede trukket lige nu. */
@@ -112,6 +123,14 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     put(mark.current, selection[0]?.file, moved(selection[0]))
     selection.slice(1).forEach((s, i) => put((others.current?.children[i] as HTMLElement) ?? null, s.file, moved(s)))
     put(over.current, hovered.current?.file, hovered.current?.rect)
+    arrows.current?.draw(view.current, screens)
+    if (knob.current) {
+      // Prikken, som en ny pil trækkes fra, sidder på elementets højre kant eller på skærmens.
+      const whole = screens.find((s) => s.fil === chosen[0])
+      const s = selection[0] ? screens.find((s) => s.fil === selection[0].file) : whole
+      const r = selection[0]?.found.rect ?? (whole && { x: 0, y: 0, w: whole.bredde, h: Math.min(whole.hoejde, 800) })
+      if (s && r) Object.assign(knob.current.style, { left: `${x + (s.x + r.x + r.w) * z}px`, top: `${y + (s.y + r.y + r.h / 2) * z}px` })
+    }
     chosen.forEach((file, i) => {
       const s = screens.find((s) => s.fil === file)
       put((outlines.current?.children[i] as HTMLElement) ?? null, file, s && { x: 0, y: 0, w: s.bredde, h: s.hoejde })
@@ -178,7 +197,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     const one = screens.find((s) => s.fil === follow.current)
     if (one) move(fit([one], size().width, size().height))
   }, [heights, showAll, move])
-  useEffect(drawMark, [selection, chosen, screens, writing, drawMark])
+  useEffect(drawMark, [links, spots, tab, selection, chosen, screens, writing, drawMark])
   useEffect(() => move(view.current), [screens, move])
 
   // Elementer kan flytte sig, efter at de er målt, fx når siden glider ind. Kun rammerne følger med, så felter ikke nulstilles.
@@ -250,6 +269,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     setRevisions((old) => ({ ...old, ...Object.fromEntries([...files, ...(everyone ? known : [])].map((f) => [f, (old[f] ?? 0) + 1])) }))
     setChosen((old) => old.filter((f) => known.includes(f)))
     for (const f of files) if (known.includes(f)) loading.current.add(f)
+    void emit('aendret', [...files]).catch(() => {})
     hold(latest.current.selection.flatMap((s) => {
       if (!known.includes(s.file)) return []
       let { key, id } = s.found
@@ -719,6 +739,98 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
     })
   }
 
+  // ---------- Prototype ----------
+
+  useEffect(() => {
+    let gone = false
+    api.prototype().then((all) => { if (!gone) setLinks(all) }, () => {})
+    return () => { gone = true }
+  }, [info, revisions])
+  // Elementerne bliver målt, så længe pilene vises. Sider kan flytte sig, efter at de er hentet.
+  useEffect(() => {
+    if (tab !== 'prototype') return
+    let gone = false
+    const look = async () => {
+      const all = await Promise.all(Object.entries(links).map(async ([file, l]) => {
+        const keys = l.links.filter((x) => x.fil).map((x) => `i${x.id}`)
+        const rects = keys.length ? checkRects(await ask(windows.current.get(file), 'rects', { keys }).catch(() => null)) : new Map<string, Box>()
+        return [file, rects] as const
+      }))
+      if (gone) return
+      const next = Object.fromEntries(all)
+      const flat = (o: Record<string, Map<string, Box>>) => JSON.stringify(Object.entries(o).map(([f, m]) => [f, ...m]))
+      setSpots((old) => (flat(old) === flat(next) ? old : next))
+    }
+    void look()
+    const timer = setInterval(() => void look(), 1500)
+    return () => { gone = true; clearInterval(timer) }
+  }, [tab, links, loads, heights])
+
+  /** Det, en forbindelse kan gå ud fra lige nu: ét element eller én hel skærm. */
+  const source = selection.length === 1 && selected.found.origin === 'fil' && selected.found.id !== null ? { file: selected.file, id: selected.found.id, whole: false }
+    : !selection.length && chosen.length === 1 && links[chosen[0]]?.body != null ? { file: chosen[0], id: links[chosen[0]].body!, whole: true } : null
+  const current = source ? links[source.file]?.links.find((l) => l.id === source.id) : undefined
+  const setLink = useCallback((file: string, id: number, link: Connection | null) => act(() => run(api.link(file, id, link))), [act, run])
+  const pullLink = (e: React.PointerEvent) => {
+    if (!source || e.button) return
+    e.preventDefault()
+    e.stopPropagation()
+    const from = latest.current.screens.find((s) => s.fil === source.file)!
+    const r = selected?.found.rect ?? { x: 0, y: 0, w: from.bredde, h: Math.min(from.hoejde, 800) }
+    const begun = point(e)
+    let at = begun
+    drag(e, (dx, dy) => {
+      at = { x: begun.x + dx, y: begun.y + dy }
+      const { x, y, z } = view.current
+      pulling.current?.setAttribute('d', curve({ x: x + (from.x + r.x) * z, y: y + (from.y + r.y) * z, w: r.w * z, h: r.h * z }, at))
+      const s = screenAt(at)
+      hovered.current = s && s.fil !== source.file ? { file: s.fil, rect: { x: 0, y: 0, w: s.bredde, h: s.hoejde } } : null
+      drawMark()
+    }, (moved) => {
+      pulling.current?.setAttribute('d', '')
+      leave()
+      const to = moved && screenAt(at)
+      if (!to) return
+      const old = links[source.file]?.links.find((l) => l.id === source.id)
+      const keep = old ? { ...EMPTY, ...Object.fromEntries(Object.keys(EMPTY).map((k) => [k, old[k as keyof Connection]])) } : { ...EMPTY, udloeser: source.whole ? 'pause' : 'klik' }
+      if (to.fil !== source.file) {
+        const handling = keep.handling === 'aabn-overlay' ? keep.handling : 'gaa-til'
+        return setLink(source.file, source.id, { ...keep, handling, maal: nameOf(to.fil) })
+      }
+      // På den samme skærm ruller den til det element, der blev sluppet på.
+      act(async () => {
+        const p = toWorld(at)
+        const chain = checkChain(await ask(windows.current.get(to.fil), 'hit', { x: p.x - to.x, y: p.y - to.y }))
+        const anchors = links[to.fil]?.ankre ?? []
+        const found = [...chain].reverse().flatMap((k) => anchors.find((a) => `i${a.id}` === k && a.tag !== 'body') ?? [])[0]
+        if (!found || found.id === source.id) return say('Slip på en anden skærm, eller på en sektion med et id for at rulle til den.')
+        await run(api.link(source.file, source.id, { ...keep, handling: 'scroll-til', maal: `#${found.navn}` }))
+      })
+    })
+  }
+  const problems = useMemo(() => (busy ? check(info.screens, links, busy) : null), [busy, info.screens, links])
+  const runCheck = async () => {
+    const all = await Promise.all(Object.entries(links).map(async ([file, l]) => {
+      const ids = l.loese.map((x) => x.id)
+      const heard = ids.length ? await ask(windows.current.get(file), 'listens', { ids }).catch(() => []) : []
+      return Array.isArray(heard) ? heard.map((id) => `${file}|${id}`) : []
+    }))
+    setBusy(new Set(all.flat()))
+  }
+  const pickProblem = (p: Problem) => {
+    if (p.id !== null) return void pickKey(p.file, `i${p.id}`, true)
+    pickScreen(p.file)
+    const s = latest.current.screens.find((s) => s.fil === p.file)
+    if (s) show(p.file, { x: 0, y: 0, w: s.bredde, h: s.hoejde })
+  }
+  const play = useCallback((file?: string) => {
+    const { selection, chosen, info } = latest.current
+    const starts = flows(info.screens)
+    const from = file ?? selection[0]?.file ?? chosen[0] ?? starts[0]?.file
+    if (!from) return say('Der er ingen skærme at afspille endnu.')
+    void picking.current.then(endWriting).then(() => api.play(from)).catch(say)
+  }, [endWriting, say])
+
   // ---------- Skærme ----------
 
   const reactNote = useCallback((): Note => ({
@@ -820,6 +932,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       if (typing) return
       const command = e.metaKey || e.ctrlKey
       const letter = e.key.toLowerCase()
+      if (command && e.altKey && e.key === 'Enter') { e.preventDefault(); return play() }
       const { chosen, selection: [selected], trees } = latest.current
       const any = !!selected || !!wanted.current
       if (command) {
@@ -870,7 +983,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       removeEventListener('keyup', key)
       document.removeEventListener('paste', paste)
     }
-  }, [step, showAll, showChosen, move, walk, add, copy, run, act, arrow, duplicate, erase, hold, pasteElements, pickKeys, say, toClipboard])
+  }, [play, step, showAll, showChosen, move, walk, add, copy, run, act, arrow, duplicate, erase, hold, pasteElements, pickKeys, say, toClipboard])
 
   const drop = async (e: React.DragEvent) => {
     e.preventDefault()
@@ -917,6 +1030,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         <span className="space" />
         <button disabled={!info.undo} title={info.undo ? `Fortryd: ${info.undo}` : undefined} onClick={() => void step(true)}>Fortryd</button>
         <button disabled={!info.redo} title={info.redo ? `Gentag: ${info.redo}` : undefined} onClick={() => void step(false)}>Gentag</button>
+        <button className="main" title="Afspil (Ctrl/Cmd+Alt+Enter)" onClick={() => play()}>Afspil</button>
         <button onClick={showAll} title="Vis alt (Shift+1)">{Math.round(zoom * 100)} %</button>
       </header>
 
@@ -928,9 +1042,12 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
           {screens.map((s) => (
             <div key={s.fil} className="name" data-chosen={chosen.includes(s.fil)} data-file={s.fil}>
               <span onPointerDown={(e) => dragScreen(e, s.fil)}>{shortName(s.fil)}{s.kilde && ` · ${s.kilde}`}{!runsJs(s) && ' · JS fra'}</span>
+              {s.start && <button className="flow" title="Afspil forløbet" onPointerDown={(e) => e.stopPropagation()} onClick={() => play(s.fil)}>▶ {s.start}</button>}
             </div>
           ))}
         </div>
+        {tab === 'prototype' && <Arrows ref={arrows} links={links} rects={spots} selected={source && `${source.file}|${source.id}`} onPick={(file, id, whole) => (whole ? pickScreen(file) : void pickKey(file, `i${id}`))} />}
+        {tab === 'prototype' && <svg className="arrows pulling"><path ref={pulling} /></svg>}
         <div ref={outlines}>{chosen.map((f) => <div key={f} className="mark" hidden />)}</div>
         <div className="over" ref={over} hidden />
         <div className="over" ref={drawn} hidden />
@@ -938,6 +1055,7 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
         <div className="into" ref={into} hidden />
         <div className="line" ref={line} hidden />
         <div className="mark" ref={mark} hidden data-writing={!!writing} data-js={selected ? selected.found.origin !== 'fil' : undefined}>{selected && selection.length === 1 && <b>{selected.found.origin === 'js' ? 'Laves af JS' : kind(selected.found.tag)}</b>}</div>
+        {tab === 'prototype' && source && !writing && <button className="knob" ref={knob} aria-label="Træk en forbindelse" title="Træk til en anden skærm" onPointerDown={pullLink} />}
         {!info.trusted && (
           <div className="banner" role="alertdialog" aria-label="Må koden køre?">
             <p>Projektet er ikke lavet på denne computer, så skærmenes JS er slået fra. Slå kun JS til, hvis du stoler på den, du har fået det af.</p>
@@ -952,12 +1070,26 @@ export function Workspace({ first, recovered, onClose }: { first: Info; recovere
       <aside className="panel">
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'design'} onClick={() => setTab('design')}>Design</button>
+          <button role="tab" aria-selected={tab === 'prototype'} onClick={() => setTab('prototype')}>Prototype</button>
           <button role="tab" aria-selected={tab === 'kode'} onClick={() => setTab('kode')}>Kode</button>
         </div>
         {tab === 'kode' && shownCode && (
           <Code key={info.folder} file={shownCode} files={codeFiles} onFile={setCodeFile} revision={revisions[shownCode] ?? 0} goto={goto} search={search} onElement={pickFromCode} onChanged={applied} onStep={step} onMessage={say} big={big} onBig={() => setBig(!big)} />
         )}
         {tab === 'kode' && !shownCode && <section><p>Der er ingen kode endnu. Indsæt en skærm først.</p></section>}
+        {tab === 'prototype' && (
+          <div className="scrolls">
+            {source && (
+              <section>
+                <h2>{source.whole ? shortName(source.file) : <>{kind(selected.found.tag)} <small>{current?.tekst || selected.found.texts[0]?.text.trim().slice(0, 30)}</small></>}</h2>
+                {source.whole && one && <StartPoint screen={one} count={info.screens.filter((s) => s.start).length} onChange={(start, label) => change1(one.fil, { start }, label)} />}
+                <LinkEditor key={`${source.file}|${source.id}`} file={source.file} link={current} screens={info.screens} links={links[source.file]} whole={source.whole} onSet={(link) => setLink(source.file, source.id, link)} />
+              </section>
+            )}
+            {!source && <section>{selection.length === 1 ? <p className="note">{whyNot(selection)}</p> : <p>{selection.length || chosen.length > 1 ? 'Markér ét element for at give det en forbindelse.' : 'Markér en knap eller et link, og træk fra den runde prik til en anden skærm. Markér en hel skærm for at gøre den til startpunkt.'}</p>}</section>}
+            <Check problems={problems} onRun={() => void runCheck()} onPick={pickProblem} />
+          </div>
+        )}
         {tab === 'design' && (
           <div className="scrolls">
             {selection.length > 1 && (

@@ -8,6 +8,7 @@ pub mod layout;
 pub mod paste;
 pub mod patch;
 pub mod project;
+pub mod prototype;
 pub mod serve;
 
 use serde::{Deserialize, Serialize};

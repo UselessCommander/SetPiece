@@ -21,8 +21,10 @@ export function fit(screens: Placed[], width: number, height: number): View {
   if (!screens.length) return { x: 0, y: 0, z: 1 }
   const [left, top] = [Math.min(...screens.map((s) => s.x)), Math.min(...screens.map((s) => s.y))]
   const [right, bottom] = [Math.max(...screens.map((s) => s.x + s.bredde)), Math.max(...screens.map((s) => s.y + s.hoejde))]
-  const z = clampZoom(Math.min((width - 80) / (right - left), (height - 80) / (bottom - top)))
-  return { z, x: (width - (right - left) * z) / 2 - left * z, y: (height - (bottom - top) * z) / 2 - top * z }
+  // Over navnet står forløbet, når skærmen er et startpunkt.
+  const above = screens.some((s) => s.start) ? 32 : 0
+  const z = clampZoom(Math.min((width - 80) / (right - left), (height - 80 - above) / (bottom - top)))
+  return { z, x: (width - (right - left) * z) / 2 - left * z, y: (height + above - (bottom - top) * z) / 2 - top * z }
 }
 
 /**
