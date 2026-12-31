@@ -433,12 +433,14 @@ async function prototyping(app: (first: Info) => void, play: (first: Info, file:
     PAGE('Proto to', '<button id="hjem" data-tilbage data-overgang="glid">Tilbage</button><p>Tekst</p><div style="height:2000px"></div>'),
     PAGE('Proto tre', '<p>Ingen vej tilbage</p>'),
     PAGE('Proto fire', '<p>Vent</p>', ' data-gaa-til="proto-et" data-udloeser="pause" data-pause="600"'),
+    PAGE('Proto fem', `<p id="h" data-gaa-til="proto-to" data-udloeser="hover">Over</p><p id="t" data-gaa-til="proto-to" data-udloeser="tryk">Ned</p>
+<p data-gaa-til="proto-to" data-udloeser="tast" data-tast="k">Tast</p><div style="height:1500px"></div><p data-gaa-til="proto-to" data-udloeser="scroll">Frem</p>`),
   ]
   const files: string[] = []
   let info!: Info
   for (const [i, html] of pages.entries()) { const added = await api.add(html, { x: -9000 + i * 500, y: 0, bredde: 400, hoejde: 500 }); files.push(added.file); info = added.after.info }
   info = { ...info, screens: info.screens.filter((s) => files.includes(s.fil)) }
-  const [et, to, tre, fire] = files
+  const [et, to, tre, fire, fem] = files
   const steps: Record<string, unknown> = { filer: files }
   const wrong: string[] = []
   const check = (name: string, ok: unknown, seen?: unknown) => { steps[name] = ok ? 'ok' : seen ?? 'fejl'; if (!ok) wrong.push(`${name}: ${JSON.stringify(seen)}`) }
@@ -462,7 +464,7 @@ async function prototyping(app: (first: Info) => void, play: (first: Info, file:
   await wait(600)
   ;(await until(() => button('Prototype'), 'Prototype')).click()
   const knob = await until(() => document.querySelector<HTMLElement>('.knob'), 'prikken')
-  check('pile fra links', await eventually(() => [...document.querySelectorAll<SVGGElement>('.arrows:not(.pulling) g')].filter((g) => g.style.display !== 'none').length === 4), document.querySelector('.arrows')?.outerHTML)
+  check('pile fra links', await eventually(() => [...document.querySelectorAll<SVGGElement>('.arrows:not(.pulling) g')].filter((g) => g.style.display !== 'none').length === 8), document.querySelectorAll('.arrows:not(.pulling) g').length)
   const pull = async (x: number, y: number) => {
     const k = knob.getBoundingClientRect()
     ;(document.querySelector('.knob') ?? knob).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: k.left + 8, clientY: k.top + 8 }))
@@ -534,6 +536,14 @@ async function prototyping(app: (first: Info) => void, play: (first: Info, file:
   await reach('genstart', et)
   await emit('afspil', fire)
   await reach('efter en pause', et)
+  const ways = { hover: "document.querySelector('#h').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}))", tryk: "document.querySelector('#t').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))", tast: "document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'k',bubbles:true}))", scroll: 'scrollTo(0,9999)' }
+  for (const [name, js] of Object.entries(ways)) {
+    await emit('afspil', fem)
+    await reach(`før ${name}`, fem)
+    await wait(300)
+    await inside('code', { id: 0, js })
+    await reach(name, to)
+  }
   check('knapper på linjen', button('Vis klikbare områder') && button('Fuld skærm'))
   } catch (e) { wrong.push(`Stoppede: ${e}`) }
   return { ...base, steps, wrong }
